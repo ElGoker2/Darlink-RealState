@@ -1,0 +1,33 @@
+name: arkan_real_estate
+description: Arkan Real Estate Platform — Full Flutter mobile app (Buyer, Seller, Chat, Admin) powered by Supabase and BLoC/Cubit.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  supabase_flutter: ^2.8.0
+  flutter_bloc: ^8.1.6
+  equatable: ^2.0.5
+  flutter_dotenv: ^5.2.1
+  shared_preferences: ^2.3.3
+  image_picker: ^1.1.2
+  cached_network_image: ^3.4.1
+  shimmer: ^3.0.0
+  google_fonts: ^6.2.1
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - .env

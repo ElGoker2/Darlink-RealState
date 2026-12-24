@@ -1,0 +1,6 @@
+{
+  "name": "Arkan Real Estate Platform",
+  "description": "RTL Arabic real estate platform wired to Supabase with a React Admin Dashboard and Flutter mobile app starter for sellers and buyers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
