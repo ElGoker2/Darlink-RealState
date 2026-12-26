@@ -94,10 +94,10 @@ export class StaleAuthSessionError extends Error {
 }
 
 /**
-- Fetches the authenticated user's profile with up to 3 retry attempts (~400ms delay)
-- so database triggers immediately after signup never cause a false error.
-- If the row is still missing, validates that the auth user actually exists on the
-- server before attempting a safe fallback profile upsert (strictly 'buyer' or 'seller').
+ * Fetches the authenticated user's profile with up to 3 retry attempts (~400ms delay)
+ * so database triggers immediately after signup never cause a false error.
+ * If the row is still missing, validates that the auth user actually exists on the
+ * server before attempting a safe fallback profile upsert (strictly 'buyer' or 'seller').
  */
 export async function fetchOrBootstrapProfile(user: User): Promise<Profile> {
   const client = requireClient();
@@ -235,9 +235,9 @@ export async function fetchOrBootstrapProfile(user: User): Promise<Profile> {
 }
 
 /**
-- Verifies against Supabase Auth + public.profiles whether the currently signed-in
-- user still exists. Returns 'unknown' on transient network/permission glitches so
-- offline tabs are never falsely signed out.
+ * Verifies against Supabase Auth + public.profiles whether the currently signed-in
+ * user still exists. Returns 'unknown' on transient network/permission glitches so
+ * offline tabs are never falsely signed out.
  */
 export async function verifySessionAccountActive(
   userId: string
@@ -1128,6 +1128,48 @@ export function subscribeAdminDashboardRealtime(callbacks: {
       'postgres_changes',
       { event: '*', schema: 'public', table: 'support_tickets' },
       () => callbacks.onSupportTicketChange()
+    )
+    .subscribe();
+}
+
+export function subscribeConversationMessages(
+  conversationId: string,
+  callbacks: {
+    onMessageInsert: (message: ChatMessage) => void;
+    onMessageUpdate?: (message: ChatMessage) => void;
+  }
+): RealtimeChannel | null {
+  if (!supabase || !conversationId) return null;
+
+  return supabase
+    .channel(`darlink-conversation-${conversationId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'messages',
+        filter: `conversation_id=eq.${conversationId}`,
+      },
+      (payload) => {
+        callbacks.onMessageInsert(
+          normalizeMessageRow(payload.new as Record<string, unknown>)
+        );
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `conversation_id=eq.${conversationId}`,
+      },
+      (payload) => {
+        callbacks.onMessageUpdate?.(
+          normalizeMessageRow(payload.new as Record<string, unknown>)
+        );
+      }
     )
     .subscribe();
 }
