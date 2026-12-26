@@ -638,6 +638,7 @@ async function hydrateUserConversations(
 export async function fetchMyConversations(
   userId: string
 ): Promise<ConversationRecord[]> {
+  if (!userId) return [];
   const client = requireClient();
 
   // Primary query matches schema/RLS: buyer_id = auth.uid() or recipient_id = auth.uid()
@@ -667,10 +668,10 @@ export async function fetchMyConversations(
 }
 
 /**
- * Strictly resolves an Admin/Mediator recipient ID for isolated mediation threads:
- * - Buyer/Seeker <-> Admin (Mediator)
- * - Property Owner <-> Admin (Mediator)
- * Never routes a buyer directly to the property owner.
+- Strictly resolves an Admin/Mediator recipient ID for isolated mediation threads:
+- - Buyer/Seeker <-> Admin (Mediator)
+- - Property Owner <-> Admin (Mediator)
+- Never routes a buyer directly to the property owner.
  */
 export async function resolveMediatorRecipientId(params: {
   currentUserId: string;
@@ -1049,8 +1050,8 @@ export function saveChatLastSeenMap(
 }
 
 /**
- * Computes unread message counts per conversation using only SELECT access
- * (works with existing RLS policies — no UPDATE permission on messages needed).
+- Computes unread message counts per conversation using only SELECT access
+- (works with existing RLS policies — no UPDATE permission on messages needed).
  */
 export async function fetchUnreadMessageCounts(
   userId: string,
@@ -1099,8 +1100,8 @@ export async function fetchUnreadMessageCounts(
 }
 
 /**
- * Subscribes to incoming messages and conversation updates for the signed-in user.
- * Supabase RLS automatically restricts delivered events to authorized participants.
+- Subscribes to incoming messages and conversation updates for the signed-in user.
+- Supabase RLS automatically restricts delivered events to authorized participants.
  */
 export function subscribeUserChatRealtime(
   userId: string,
@@ -1129,5 +1130,3 @@ export function subscribeUserChatRealtime(
     )
     .subscribe();
 }
-
-
