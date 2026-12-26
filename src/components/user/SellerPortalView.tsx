@@ -1,4 +1,12 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -30,7 +38,14 @@ import {
   PROPERTY_STATUS_LABELS_I18N,
   PROPERTY_TYPE_LABELS_I18N,
 } from '../../lib/i18n';
-import { formatCurrencyEGP, formatDateTimeLocalized } from '../../lib/formatters';
+import {
+  formatCurrencyEGP,
+  formatDateTimeLocalized,
+  formatGroupedDots,
+  formatPriceMagnitudeSummary,
+  normalizeDigitsToAscii,
+  parseGroupedDotNumber,
+} from '../../lib/formatters';
 import { formatAppError } from '../../lib/normalizers';
 import {
   ACTIVE_PAYMENT_TERMS,
@@ -79,6 +94,28 @@ const ORIENTATIONS: Orientation[] = [
   'قبلي غربي',
 ];
 
+const MAX_PRICE_DIGITS = 15;
+
+function countDigitsBeforeIndex(value: string, index: number): number {
+  let count = 0;
+  for (let i = 0; i < Math.min(index, value.length); i++) {
+    if (/\d|[٠-٩۰-۹]/.test(value[i])) count++;
+  }
+  return count;
+}
+
+function getCaretIndexForDigitCount(formatted: string, digitCount: number): number {
+  if (digitCount <= 0) return 0;
+  let seen = 0;
+  for (let i = 0; i < formatted.length; i++) {
+    if (/\d/.test(formatted[i])) {
+      seen++;
+      if (seen === digitCount) return i + 1;
+    }
+  }
+  return formatted.length;
+}
+
 export function SellerPortalView({
   profile,
   isConfigured,
@@ -90,7 +127,7 @@ export function SellerPortalView({
   onError,
   onSuccess,
 }: SellerPortalViewProps) {
-  const { locale } = usePreferences();
+  const { locale, isRtl } = usePreferences();
   const t = getDict(locale);
 
   const [subTab, setSubTab] = useState<'submit' | 'listings'>('submit');
@@ -108,6 +145,8 @@ export function SellerPortalView({
   const [title, setTitle] = useState('');
   const [propertyType, setPropertyType] = useState<PropertyType>('apartment');
   const [price, setPrice] = useState('');
+  const priceInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingCaretDigitCountRef = useRef<number | null>(null);
   const [paymentTerms, setPaymentTerms] = useState<PaymentTerms>('cash');
   const [areaSqm, setAreaSqm] = useState('');
   const [rooms, setRooms] = useState('3');
@@ -364,6 +403,88 @@ export function SellerPortalView({
     });
   };
 
+  const formattedPrice = formatGroupedDots(price);
+  const numericPriceValue = parseGroupedDotNumber(price);
+  const priceMagnitudeSummary = formatPriceMagnitudeSummary(
+    numericPriceValue,
+    locale
+  );
+
+  useLayoutEffect(() => {
+    const input = priceInputRef.current;
+    const targetDigits = pendingCaretDigitCountRef.current;
+    if (!input || targetDigits === null) return;
+    pendingCaretDigitCountRef.current = null;
+    if (document.activeElement !== input) return;
+    const pos = getCaretIndexForDigitCount(formattedPrice, targetDigits);
+    input.setSelectionRange(pos, pos);
+  }, [formattedPrice]);
+
+  const handlePriceChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const rawValue = e.target.value;
+    const selectionStart = e.target.selectionStart ?? rawValue.length;
+    const rawDigitsBefore = countDigitsBeforeIndex(rawValue, selectionStart);
+    const cleanedDigits = normalizeDigitsToAscii(rawValue).slice(
+      0,
+      MAX_PRICE_DIGITS
+    );
+    const strippedDigits = cleanedDigits.replace(/^0+(?=\d)/, '');
+    const leadingZerosRemoved = cleanedDigits.length - strippedDigits.length;
+    const nextCaretDigits = Math.max(
+      0,
+      Math.min(rawDigitsBefore - leadingZerosRemoved, strippedDigits.length)
+    );
+
+    if (strippedDigits === price) {
+      const input = priceInputRef.current;
+      if (input && document.activeElement === input) {
+        const pos = getCaretIndexForDigitCount(formattedPrice, nextCaretDigits);
+        input.setSelectionRange(pos, pos);
+      }
+      return;
+    }
+
+    pendingCaretDigitCountRef.current = nextCaretDigits;
+    setPrice(strippedDigits);
+  };
+
+  const handlePriceKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    const input = e.currentTarget;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    if (start === null || end === null || start !== end) return;
+
+    const currentValue = input.value;
+    if (e.key === 'Backspace' && start > 0 && currentValue[start - 1] === '.') {
+      e.preventDefault();
+      const digitsBefore = countDigitsBeforeIndex(currentValue, start);
+      if (digitsBefore <= 0) return;
+      const nextDigits = (
+        price.slice(0, digitsBefore - 1) + price.slice(digitsBefore)
+      ).replace(/^0+(?=\d)/, '');
+      const nextCaret = Math.max(
+        0,
+        Math.min(digitsBefore - 1, nextDigits.length)
+      );
+      pendingCaretDigitCountRef.current = nextCaret;
+      setPrice(nextDigits);
+    } else if (
+      e.key === 'Delete' &&
+      start < currentValue.length &&
+      currentValue[start] === '.'
+    ) {
+      e.preventDefault();
+      const digitsBefore = countDigitsBeforeIndex(currentValue, start);
+      if (digitsBefore >= price.length) return;
+      const nextDigits = (
+        price.slice(0, digitsBefore) + price.slice(digitsBefore + 1)
+      ).replace(/^0+(?=\d)/, '');
+      const nextCaret = Math.max(0, Math.min(digitsBefore, nextDigits.length));
+      pendingCaretDigitCountRef.current = nextCaret;
+      setPrice(nextDigits);
+    }
+  };
+
   const handleSubmitProperty = async (e: FormEvent) => {
     e.preventDefault();
     if (!profile) {
@@ -379,7 +500,7 @@ export function SellerPortalView({
       return;
     }
 
-    const numericPrice = Number(price);
+    const numericPrice = parseGroupedDotNumber(price);
     const numericArea = Number(areaSqm);
     if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
       onError(
@@ -762,13 +883,43 @@ export function SellerPortalView({
                   {priceFieldLabel}
                 </label>
                 <input
-                  type="number"
+                  ref={priceInputRef}
+                  type="text"
+                  inputMode="numeric"
                   required
-                  min={1}
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                  className="listing-form-input font-mono tabular-nums"
+                  dir="ltr"
+                  autoComplete="off"
+                  value={formattedPrice}
+                  onChange={handlePriceChange}
+                  onKeyDown={handlePriceKeyDown}
+                  placeholder={locale === 'ar' ? 'مثال: 1.500.000' : 'e.g. 1.500.000'}
+                  aria-describedby="seller-price-summary"
+                  className={`listing-form-input font-mono tabular-nums ${
+                    isRtl ? 'text-right' : 'text-left'
+                  }`}
                 />
+                <div
+                  id="seller-price-summary"
+                  aria-live="polite"
+                  className="min-h-[1.25rem] px-1 text-xs leading-5"
+                >
+                  {priceMagnitudeSummary ? (
+                    <p className="font-medium text-[#0F2D5C] dark:text-[#93C5FD]">
+                      <span className="text-[#4A658A] dark:text-slate-400">
+                        {locale === 'ar' ? 'القيمة: ' : 'Value: '}
+                      </span>
+                      <span className="tabular-nums font-semibold">
+                        {priceMagnitudeSummary}
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="text-[#647B99] dark:text-slate-400">
+                      {locale === 'ar'
+                        ? 'يُنسّق تلقائياً بنقاط (مثال: 250.000 أو 1.500.000)'
+                        : 'Auto-formatted with dots (e.g. 250.000 or 1.500.000)'}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-1.5">
