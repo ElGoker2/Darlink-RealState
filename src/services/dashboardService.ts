@@ -681,8 +681,6 @@ async function hydrateConversations(
     )
   );
 
-  // Fetch flagged/blocked messages so Admin sees violations accurately even if
-  // an external DB lacks the has_violation trigger or updated it asynchronously.
   let flaggedMsgs: Array<{
     conversation_id: string;
     sender_id: string;
@@ -692,31 +690,19 @@ async function hydrateConversations(
   }> = [];
 
   if (convIds.length > 0) {
-    const primaryFlagged = await client
+    const { data: rawFlaggedData, error: flaggedError } = await client
       .from('messages')
       .select('conversation_id, sender_id, sender_role, flag_reason, created_at')
       .in('conversation_id', convIds)
       .or('is_flagged.eq.true,is_blocked.eq.true')
       .order('created_at', { ascending: false });
 
-    let rawFlaggedData: Record<string, unknown>[] | null =
-      primaryFlagged.data as Record<string, unknown>[] | null;
-    let flaggedError = primaryFlagged.error;
-
-    if (flaggedError && isMissingColumnError(flaggedError)) {
-      const fallbackFlagged = await client
-        .from('messages')
-        .select('conversation_id, sender_id, flag_reason, created_at')
-        .in('conversation_id', convIds)
-        .eq('is_flagged', true)
-        .order('created_at', { ascending: false });
-      rawFlaggedData =
-        fallbackFlagged.data as Record<string, unknown>[] | null;
-      flaggedError = fallbackFlagged.error;
+    if (flaggedError) {
+      throw flaggedError;
     }
 
-    if (!flaggedError && Array.isArray(rawFlaggedData)) {
-      flaggedMsgs = rawFlaggedData.map((m) => ({
+    if (Array.isArray(rawFlaggedData)) {
+      flaggedMsgs = (rawFlaggedData as Record<string, unknown>[]).map((m) => ({
         conversation_id:
           typeof m.conversation_id === 'string' ? m.conversation_id : '',
         sender_id: typeof m.sender_id === 'string' ? m.sender_id : '',
@@ -823,19 +809,10 @@ async function hydrateConversations(
 
 export async function fetchConversations(): Promise<ConversationRecord[]> {
   const client = requireClient();
-  let { data, error } = await client
+  const { data, error } = await client
     .from('conversations')
     .select('*')
     .order('last_message_at', { ascending: false });
-
-  if (error && isMissingColumnError(error)) {
-    const fallbackRes = await client
-      .from('conversations')
-      .select('*')
-      .order('created_at', { ascending: false });
-    data = fallbackRes.data;
-    error = fallbackRes.error;
-  }
 
   if (error) {
     if (isNoRowsError(error)) return [];
