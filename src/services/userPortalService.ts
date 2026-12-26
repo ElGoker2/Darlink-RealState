@@ -909,6 +909,13 @@ export async function startOrGetConversation(params: {
   return hydrated;
 }
 
+const userMessageCols = {
+  sender_role: true,
+  is_flagged: true,
+  is_blocked: true,
+  flag_reason: true,
+};
+
 export async function sendUserChatMessage(params: {
   conversationId: string;
   senderId: string;
@@ -943,92 +950,28 @@ export async function sendUserChatMessage(params: {
       ? { isFlagged: false, reasons: [] as string[] }
       : inspectMessageAntiLeak(trimmed, params.locale);
 
-  const flagMetadata: Record<string, unknown> = check.isFlagged
-    ? {
-        is_flagged: true,
-        is_blocked: true,
-        flag_reason: check.reasons[0] ?? 'Policy violation detected',
+  const buildPayload = (): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      conversation_id: params.conversationId,
+      sender_id: effectiveSenderId,
+      content: trimmed,
+    };
+    if (userMessageCols.sender_role) {
+      payload.sender_role = params.senderRole;
+    }
+    if (check.isFlagged) {
+      if (userMessageCols.is_flagged) payload.is_flagged = true;
+      if (userMessageCols.is_blocked) payload.is_blocked = true;
+      if (userMessageCols.flag_reason) {
+        payload.flag_reason = check.reasons[0] ?? 'Policy violation detected';
       }
-    : {};
-
-  // Primary payload uses live Supabase `messages.content` column directly;
-  // narrower `content` and legacy `body`/`message` payloads remain as safe fallbacks.
-  const candidatePayloads: Array<Record<string, unknown>> = [
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      sender_role: params.senderRole,
-      content: trimmed,
-      ...flagMetadata,
-    },
-    ...(check.isFlagged
-      ? [
-          {
-            conversation_id: params.conversationId,
-            sender_id: effectiveSenderId,
-            sender_role: params.senderRole,
-            content: trimmed,
-            is_flagged: true,
-          },
-          {
-            conversation_id: params.conversationId,
-            sender_id: effectiveSenderId,
-            sender_role: params.senderRole,
-            content: trimmed,
-          },
-        ]
-      : []),
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      content: trimmed,
-      ...flagMetadata,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      content: trimmed,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      sender_role: params.senderRole,
-      body: trimmed,
-      ...flagMetadata,
-    },
-    ...(check.isFlagged
-      ? [
-          {
-            conversation_id: params.conversationId,
-            sender_id: effectiveSenderId,
-            sender_role: params.senderRole,
-            body: trimmed,
-            is_flagged: true,
-          },
-          {
-            conversation_id: params.conversationId,
-            sender_id: effectiveSenderId,
-            sender_role: params.senderRole,
-            body: trimmed,
-          },
-        ]
-      : []),
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      body: trimmed,
-      ...flagMetadata,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      sender_role: params.senderRole,
-      message: trimmed,
-    },
-  ];
+    }
+    return payload;
+  };
 
   let lastError: unknown = null;
-  for (const payload of candidatePayloads) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const payload = buildPayload();
     const { data, error } = await client
       .from('messages')
       .insert(payload)
@@ -1049,8 +992,14 @@ export async function sendUserChatMessage(params: {
             conversation_id: params.conversationId,
             sender_id: effectiveSenderId,
             sender_role: params.senderRole,
-            body: trimmed,
-            ...flagMetadata,
+            content: trimmed,
+            ...(check.isFlagged
+              ? {
+                  is_flagged: true,
+                  is_blocked: true,
+                  flag_reason: check.reasons[0] ?? 'Policy violation detected',
+                }
+              : {}),
             created_at: new Date().toISOString(),
           });
 
@@ -1097,10 +1046,16 @@ export async function sendUserChatMessage(params: {
       }
       throw error;
     }
-    console.warn(
-      '[chats] column mismatch on messages insert, trying fallback:',
-      error
-    );
+
+    const msg = String(error.message ?? '');
+    let adapted = false;
+    for (const col of Object.keys(userMessageCols) as Array<keyof typeof userMessageCols>) {
+      if (userMessageCols[col] && msg.includes(col)) {
+        userMessageCols[col] = false;
+        adapted = true;
+      }
+    }
+    if (!adapted) break;
   }
 
   if (check.isFlagged) {

@@ -420,54 +420,27 @@ export async function reviewProperty(params: {
   adminId: string;
   decision: 'approved' | 'rejected';
   rejectionReason?: string;
-  imagesCheckedNoPhone: boolean;
+  imagesCheckedNoPhone?: boolean;
 }): Promise<void> {
   const client = requireClient();
   await ensureActiveSession();
 
-  const fullPayload: Record<string, unknown> = {
+  const reviewPayload: Record<string, unknown> = {
     status: params.decision,
     rejection_reason:
       params.decision === 'rejected'
         ? (params.rejectionReason?.trim() || null)
         : null,
-    images_checked_no_phone: params.imagesCheckedNoPhone,
-    reviewed_by: params.adminId,
-    reviewed_at: new Date().toISOString(),
   };
 
   let res = await client
     .from('properties')
-    .update(fullPayload)
+    .update(reviewPayload)
     .eq('id', params.propertyId)
     .select('id')
     .maybeSingle();
 
   if (res.error && isMissingColumnError(res.error)) {
-    console.warn(
-      '[admin] reviewProperty optional column missing, retrying without review metadata:',
-      res.error
-    );
-    const mediumPayload: Record<string, unknown> = {
-      status: params.decision,
-      rejection_reason:
-        params.decision === 'rejected'
-          ? (params.rejectionReason?.trim() || null)
-          : null,
-    };
-    res = await client
-      .from('properties')
-      .update(mediumPayload)
-      .eq('id', params.propertyId)
-      .select('id')
-      .maybeSingle();
-  }
-
-  if (res.error && isMissingColumnError(res.error)) {
-    console.warn(
-      '[admin] reviewProperty rejection_reason missing, retrying status only:',
-      res.error
-    );
     res = await client
       .from('properties')
       .update({ status: params.decision })
@@ -975,6 +948,8 @@ export async function setAdminJoined(params: {
   }
 }
 
+let adminMessageHasSenderRole = true;
+
 export async function sendAdminMessage(params: {
   conversationId: string;
   adminId: string;
@@ -989,68 +964,54 @@ export async function sendAdminMessage(params: {
     throw new Error('لا يمكن إرسال رسالة فارغة.');
   }
 
-  // Primary payload uses live Supabase `messages.content` column directly;
-  // `body` variants remain strictly as fallback for alternate schemas.
-  const candidatePayloads: Array<Record<string, unknown>> = [
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveAdminId,
-      sender_role: 'admin',
-      content: trimmed,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveAdminId,
-      content: trimmed,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveAdminId,
-      sender_role: 'admin',
-      body: trimmed,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveAdminId,
-      body: trimmed,
-    },
-  ];
+  const buildPayload = (includeSenderRole: boolean): Record<string, unknown> => ({
+    conversation_id: params.conversationId,
+    sender_id: effectiveAdminId,
+    ...(includeSenderRole ? { sender_role: 'admin' } : {}),
+    content: trimmed,
+  });
 
-  let lastError: unknown = null;
-  for (const payload of candidatePayloads) {
-    const { data, error } = await client
+  let res = await client
+    .from('messages')
+    .insert(buildPayload(adminMessageHasSenderRole))
+    .select('*')
+    .maybeSingle();
+
+  if (
+    res.error &&
+    adminMessageHasSenderRole &&
+    isMissingColumnError(res.error) &&
+    String(res.error.message ?? '').includes('sender_role')
+  ) {
+    adminMessageHasSenderRole = false;
+    res = await client
       .from('messages')
-      .insert(payload)
+      .insert(buildPayload(false))
       .select('*')
       .maybeSingle();
-
-    if (!error) {
-      if (data) {
-        return normalizeMessageRow(data as Record<string, unknown>);
-      }
-      console.warn(
-        '[admin-chat] message INSERT succeeded without returning row (check SELECT RLS policy on messages).',
-        { conversationId: params.conversationId, effectiveAdminId }
-      );
-      return normalizeMessageRow({
-        id: `local-${Date.now()}`,
-        conversation_id: params.conversationId,
-        sender_id: effectiveAdminId,
-        sender_role: 'admin',
-        body: trimmed,
-        created_at: new Date().toISOString(),
-      });
-    }
-
-    lastError = error;
-    if (!isMissingColumnError(error)) {
-      console.error('[admin-chat] insert message failed:', error);
-      throw error;
-    }
-    console.warn('[admin-chat] column mismatch on messages insert, trying fallback:', error);
   }
 
-  throw lastError ?? new Error('فشل إرسال رسالة الإدارة.');
+  if (res.error) {
+    console.error('[admin-chat] insert message failed:', res.error);
+    throw res.error;
+  }
+
+  if (res.data) {
+    return normalizeMessageRow(res.data as Record<string, unknown>);
+  }
+
+  console.warn(
+    '[admin-chat] message INSERT succeeded without returning row (check SELECT RLS policy on messages).',
+    { conversationId: params.conversationId, effectiveAdminId }
+  );
+  return normalizeMessageRow({
+    id: `local-${Date.now()}`,
+    conversation_id: params.conversationId,
+    sender_id: effectiveAdminId,
+    sender_role: 'admin',
+    content: trimmed,
+    created_at: new Date().toISOString(),
+  });
 }
 
 // ---------- SUPPORT TICKETS (Admin) ----------
