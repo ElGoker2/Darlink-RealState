@@ -124,20 +124,22 @@ create table if not exists public.messages (
 create index if not exists idx_messages_conversation on public.messages (conversation_id, created_at asc);
 create index if not exists idx_messages_flagged on public.messages (is_flagged) where is_flagged = true;
 
--- 7. Notifications & Activity Center (Admin & Staff)
+-- 7. Notifications & Activity Center (Admin & User notifications)
 create table if not exists public.notifications (
   id uuid primary key default gen_random_uuid(),
+  recipient_id uuid references public.profiles (id) on delete cascade,
+  for_admins_only boolean not null default true,
   type text not null
     check (type in ('new_signup', 'property_pending', 'chat_violation', 'system')),
   title text not null,
-  message text not null,
-  entity_type text check (entity_type in ('profile', 'property', 'conversation')),
-  entity_id uuid,
+  body text not null,
+  reference_id uuid,
   is_read boolean not null default false,
   created_at timestamptz not null default now()
 );
 
 create index if not exists idx_notifications_unread on public.notifications (is_read, created_at desc);
+create index if not exists idx_notifications_recipient on public.notifications (recipient_id, is_read);
 
 -- 8. Support Tickets (Dedicated inquiries/complaints separate from monitored property chats)
 create table if not exists public.support_tickets (

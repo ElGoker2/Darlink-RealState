@@ -15,32 +15,6 @@ function readVerifiedMap(): Record<string, boolean> {
   }
 }
 
-export const VERIFICATION_CHANGED_EVENT = 'estora:verification-changed';
-
-export function setLocalUserVerified(userId: string, verified: boolean): void {
-  if (typeof window === 'undefined' || !userId) return;
-  try {
-    const current = readVerifiedMap();
-    current[userId] = verified;
-    window.localStorage.setItem(VERIFIED_STORAGE_KEY, JSON.stringify(current));
-    window.dispatchEvent(
-      new CustomEvent(VERIFICATION_CHANGED_EVENT, {
-        detail: { userId, verified },
-      })
-    );
-  } catch {
-    // Ignore storage quota / privacy mode issues
-  }
-}
-
-export function getLocalUserVerified(userId: string): boolean | undefined {
-  if (!userId) return undefined;
-  const map = readVerifiedMap();
-  return Object.prototype.hasOwnProperty.call(map, userId)
-    ? Boolean(map[userId])
-    : undefined;
-}
-
 export function clearLocalUserVerified(userId?: string): void {
   if (typeof window === 'undefined') return;
   try {

@@ -78,4 +78,3 @@ export async function ensureActiveSession() {
 
   return refreshed.session;
 }
-

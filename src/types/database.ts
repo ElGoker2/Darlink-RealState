@@ -151,9 +151,13 @@ export interface ChatMessage {
 
 export interface NotificationRecord {
   id: string;
+  recipient_id?: string | null;
+  for_admins_only?: boolean;
   type: NotificationType;
   title: string;
+  body?: string;
   message: string;
+  reference_id?: string | null;
   entity_type: 'profile' | 'property' | 'conversation' | null;
   entity_id: string | null;
   is_read: boolean;

@@ -102,6 +102,46 @@ alter table public.property_images
 alter table public.conversations
   add column if not exists last_message_at timestamptz not null default now();
 
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  requested_role text;
+  user_full_name text;
+begin
+  requested_role := coalesce(new.raw_user_meta_data ->> 'role', 'buyer');
+  if requested_role not in ('buyer', 'seller') then
+    requested_role := 'buyer';
+  end if;
+
+  user_full_name := coalesce(nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''), split_part(new.email, '@', 1), 'مستخدم جديد');
+
+  insert into public.profiles (id, full_name, email, role)
+  values (new.id, user_full_name, new.email, requested_role)
+  on conflict (id) do nothing;
+
+  insert into public.notifications (recipient_id, for_admins_only, type, title, body, reference_id)
+  values (
+    null,
+    true,
+    'new_signup',
+    'تسجيل مستخدم جديد',
+    format('انضم %s (%s) إلى المنصة.', user_full_name, coalesce(new.email, 'بدون بريد')),
+    new.id
+  );
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
 create or replace function public.guard_profile_privilege_columns()
 returns trigger
 language plpgsql
@@ -290,6 +330,28 @@ create policy "messages_insert_non_banned_participant_or_admin"
     )
   );
 
+drop policy if exists "notifications_select_admin" on public.notifications;
+create policy "notifications_select_admin"
+  on public.notifications for select
+  to authenticated
+  using (
+    public.is_admin()
+    or (recipient_id = auth.uid() and coalesce(for_admins_only, false) = false)
+  );
+
+drop policy if exists "notifications_update_admin" on public.notifications;
+create policy "notifications_update_admin"
+  on public.notifications for update
+  to authenticated
+  using (
+    public.is_admin()
+    or (recipient_id = auth.uid() and coalesce(for_admins_only, false) = false)
+  )
+  with check (
+    public.is_admin()
+    or (recipient_id = auth.uid() and coalesce(for_admins_only, false) = false)
+  );
+
 create or replace function public.cleanup_deleted_property_dependents()
 returns trigger
 language plpgsql
@@ -309,7 +371,7 @@ begin
     delete from public.property_images where property_id = old.id;
   end if;
   if to_regclass('public.notifications') is not null then
-    delete from public.notifications where entity_type = 'property' and entity_id = old.id;
+    delete from public.notifications where reference_id = old.id;
   end if;
   return old;
 end;
@@ -328,7 +390,6 @@ set search_path = public
 as $$
 declare
   has_buyer_id boolean := false;
-  has_counterparty_id boolean := false;
   has_recipient_id boolean := false;
   has_joined_admin_id boolean := false;
   has_broker_id boolean := false;
@@ -343,11 +404,6 @@ begin
 
     select exists (
       select 1 from information_schema.columns
-      where table_schema = 'public' and table_name = 'conversations' and column_name = 'counterparty_id'
-    ) into has_counterparty_id;
-
-    select exists (
-      select 1 from information_schema.columns
       where table_schema = 'public' and table_name = 'conversations' and column_name = 'recipient_id'
     ) into has_recipient_id;
 
@@ -358,9 +414,6 @@ begin
 
     if has_buyer_id then
       conv_where := 'buyer_id = $1';
-    end if;
-    if has_counterparty_id then
-      conv_where := case when conv_where <> '' then conv_where || ' or ' else '' end || 'counterparty_id = $1';
     end if;
     if has_recipient_id then
       conv_where := case when conv_where <> '' then conv_where || ' or ' else '' end || 'recipient_id = $1';
@@ -415,7 +468,8 @@ begin
   end if;
 
   if to_regclass('public.notifications') is not null then
-    delete from public.notifications where entity_type = 'profile' and entity_id = old.id;
+    delete from public.notifications
+      where recipient_id = old.id or reference_id = old.id;
   end if;
 
   return old;
@@ -435,12 +489,13 @@ set search_path = public
 as $$
 begin
   if new.status = 'pending_review' and (tg_op = 'INSERT' or old.status is distinct from 'pending_review') then
-    insert into public.notifications (type, title, message, entity_type, entity_id)
+    insert into public.notifications (recipient_id, for_admins_only, type, title, body, reference_id)
     values (
+      null,
+      true,
       'property_pending',
       'عقار بانتظار المراجعة',
       format('تم إرسال عقار للمراجعة: "%s" في %s - %s.', new.title, new.city, new.district),
-      'property',
       new.id
     );
   end if;
@@ -521,8 +576,10 @@ begin
       set has_violation = true, last_message_at = now()
       where id = new.conversation_id;
 
-    insert into public.notifications (type, title, message, entity_type, entity_id)
+    insert into public.notifications (recipient_id, for_admins_only, type, title, body, reference_id)
     values (
+      null,
+      true,
       'chat_violation',
       'مخالفة في محادثة مراقبة',
       format(
@@ -531,7 +588,6 @@ begin
         coalesce(nullif(trim(sender_name), ''), 'مستخدم'),
         case when prop_title is not null then format(' (عقار: %s)', prop_title) else '' end
       ),
-      'conversation',
       new.conversation_id
     );
   else
@@ -548,10 +604,26 @@ create trigger trg_scan_message_anti_leak
   for each row execute function public.scan_message_anti_leak();
 
 do $$
+declare
+  tbl text;
 begin
-  alter publication supabase_realtime add table public.property_images;
-exception when duplicate_object then
-  null;
+  foreach tbl in array array[
+    'notifications',
+    'properties',
+    'property_images',
+    'conversations',
+    'messages',
+    'profiles',
+    'support_tickets'
+  ] loop
+    if to_regclass('public.' || tbl) is not null then
+      begin
+        execute format('alter publication supabase_realtime add table public.%I', tbl);
+      exception when duplicate_object then
+        null;
+      end;
+    end if;
+  end loop;
 end $$;
 
 notify pgrst, 'reload schema';`;

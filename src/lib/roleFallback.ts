@@ -36,22 +36,6 @@ function writeRoleOverrideMap(map: Record<string, SelfAssignableRole>): void {
   }
 }
 
-export function getLocalRoleOverride(userId: string): SelfAssignableRole | null {
-  if (!userId) return null;
-  const map = readRoleOverrideMap();
-  return map[userId] ?? null;
-}
-
-export function setLocalRoleOverride(
-  userId: string,
-  role: SelfAssignableRole
-): void {
-  if (!userId) return;
-  const map = readRoleOverrideMap();
-  map[userId] = role;
-  writeRoleOverrideMap(map);
-}
-
 export function clearLocalRoleOverride(userId: string): void {
   if (!userId) return;
   const map = readRoleOverrideMap();

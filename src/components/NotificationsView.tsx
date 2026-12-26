@@ -72,7 +72,7 @@ export function NotificationsView({
 
   const handleOpenEntity = (item: NotificationRecord) => {
     if (!item.is_read) void onMarkRead(item.id);
-    if (onOpenEntity && item.entity_id) {
+    if (onOpenEntity && (item.reference_id || item.entity_id)) {
       onOpenEntity(item);
       return;
     }
@@ -246,13 +246,13 @@ export function NotificationsView({
                       {item.title}
                     </h3>
                     <p className="text-sm text-[var(--color-text-secondary)]">
-                      {item.message}
+                      {item.body || item.message}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2 self-end sm:self-center">
-                  {item.entity_type && (
+                  {(item.reference_id || item.entity_id || item.entity_type) && (
                     <button
                       type="button"
                       onClick={() => handleOpenEntity(item)}

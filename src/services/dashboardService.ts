@@ -8,6 +8,7 @@ import {
   isNoRowsError,
   normalizeConversationRow,
   normalizeMessageRow,
+  normalizeNotificationRecord,
   normalizePropertyRecord,
 } from '../lib/normalizers';
 import { clearLocalUserVerified } from '../lib/verification';
@@ -57,17 +58,6 @@ export async function signOutAdmin() {
   const client = requireClient();
   const { error } = await client.auth.signOut();
   if (error) throw error;
-}
-
-export async function fetchCurrentProfile(userId: string): Promise<Profile | null> {
-  const client = requireClient();
-  const { data, error } = await client
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-  if (error) throw error;
-  return data as Profile | null;
 }
 
 export class DatabaseGrantsError extends Error {
@@ -311,7 +301,9 @@ export async function fetchNotifications(): Promise<NotificationRecord[]> {
     .order('created_at', { ascending: false })
     .limit(100);
   if (error) throw error;
-  return (data ?? []) as NotificationRecord[];
+  return ((data ?? []) as Record<string, unknown>[]).map(
+    normalizeNotificationRecord
+  );
 }
 
 export async function markNotificationRead(id: string): Promise<void> {
@@ -341,17 +333,27 @@ export async function markAllNotificationsRead(): Promise<void> {
   if (error) throw error;
 }
 
+const ENTITY_TYPE_TO_NOTIFICATION_TYPE: Record<
+  'profile' | 'property' | 'conversation',
+  NotificationRecord['type']
+> = {
+  profile: 'new_signup',
+  property: 'property_pending',
+  conversation: 'chat_violation',
+};
+
 export async function markEntityNotificationsRead(
   entityType: 'profile' | 'property' | 'conversation',
   entityId: string
 ): Promise<void> {
   if (!entityId) return;
   const client = requireClient();
+  const notifType = ENTITY_TYPE_TO_NOTIFICATION_TYPE[entityType];
   const { error } = await client
     .from('notifications')
     .update({ is_read: true })
-    .eq('entity_type', entityType)
-    .eq('entity_id', entityId)
+    .eq('reference_id', entityId)
+    .eq('type', notifType)
     .eq('is_read', false);
   if (error) {
     console.warn('[admin] markEntityNotificationsRead warning:', error);
@@ -1107,7 +1109,9 @@ export function subscribeAdminDashboardRealtime(callbacks: {
       'postgres_changes',
       { event: 'INSERT', schema: 'public', table: 'notifications' },
       (payload) => {
-        callbacks.onNotificationInsert(payload.new as NotificationRecord);
+        callbacks.onNotificationInsert(
+          normalizeNotificationRecord(payload.new as Record<string, unknown>)
+        );
       }
     )
     .on(

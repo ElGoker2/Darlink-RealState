@@ -8,6 +8,8 @@ import type {
   ChatMessage,
   ConversationRecord,
   ConversationStatus,
+  NotificationRecord,
+  NotificationType,
   PropertyImage,
   PropertyRecord,
 } from '../types/database';
@@ -338,3 +340,67 @@ export function normalizeMessageRow(row: Record<string, unknown>): ChatMessage {
   };
 }
 
+const NOTIFICATION_TYPE_TO_ENTITY_TYPE: Record<
+  NotificationType,
+  NotificationRecord['entity_type']
+> = {
+  new_signup: 'profile',
+  property_pending: 'property',
+  chat_violation: 'conversation',
+  system: null,
+};
+
+/**
+ * Normalizes a notification row from the original Supabase `notifications` schema
+ * (id, recipient_id, for_admins_only, type, title, body, reference_id, is_read, created_at)
+ * into a UI-ready NotificationRecord.
+ */
+export function normalizeNotificationRecord(
+  raw: Record<string, unknown>
+): NotificationRecord {
+  const rawType = typeof raw.type === 'string' ? raw.type : 'system';
+  const type: NotificationType =
+    rawType === 'new_signup' ||
+    rawType === 'property_pending' ||
+    rawType === 'chat_violation'
+      ? rawType
+      : 'system';
+
+  const body =
+    (typeof raw.body === 'string' && raw.body) ||
+    (typeof raw.message === 'string' && raw.message) ||
+    '';
+
+  const referenceId =
+    (typeof raw.reference_id === 'string' && raw.reference_id) ||
+    (typeof raw.entity_id === 'string' && raw.entity_id) ||
+    null;
+
+  const rawEntityType = raw.entity_type;
+  const entityType: NotificationRecord['entity_type'] =
+    rawEntityType === 'profile' ||
+    rawEntityType === 'property' ||
+    rawEntityType === 'conversation'
+      ? rawEntityType
+      : NOTIFICATION_TYPE_TO_ENTITY_TYPE[type];
+
+  return {
+    id: String(raw.id ?? ''),
+    recipient_id:
+      typeof raw.recipient_id === 'string' ? raw.recipient_id : null,
+    for_admins_only:
+      typeof raw.for_admins_only === 'boolean' ? raw.for_admins_only : true,
+    type,
+    title: typeof raw.title === 'string' ? raw.title : '',
+    body,
+    message: body,
+    reference_id: referenceId,
+    entity_type: entityType,
+    entity_id: referenceId,
+    is_read: Boolean(raw.is_read),
+    created_at:
+      typeof raw.created_at === 'string'
+        ? raw.created_at
+        : new Date().toISOString(),
+  };
+}

@@ -711,7 +711,8 @@ function ArkanAppShell() {
       await markEntityNotificationsRead('property', params.propertyId);
       setNotifications((prev) =>
         prev.map((n) =>
-          n.entity_type === 'property' && n.entity_id === params.propertyId
+          n.entity_type === 'property' &&
+          (n.reference_id ?? n.entity_id) === params.propertyId
             ? { ...n, is_read: true }
             : n
         )
@@ -738,7 +739,11 @@ function ArkanAppShell() {
       );
       setNotifications((prev) =>
         prev.filter(
-          (n) => !(n.entity_type === 'property' && n.entity_id === propertyId)
+          (n) =>
+            !(
+              n.entity_type === 'property' &&
+              (n.reference_id ?? n.entity_id) === propertyId
+            )
         )
       );
       setFocusedPropertyId((curr) => (curr === propertyId ? null : curr));
@@ -881,14 +886,16 @@ function ArkanAppShell() {
   }, [properties, profiles]);
 
   const handleOpenNotificationEntity = useCallback((item: NotificationRecord) => {
-    if (item.entity_type === 'property' && item.entity_id) {
-      setFocusedPropertyId(item.entity_id);
+    const refId = item.reference_id ?? item.entity_id;
+    if (!refId) return;
+    if (item.entity_type === 'property') {
+      setFocusedPropertyId(refId);
       setActiveSection('properties');
-    } else if (item.entity_type === 'conversation' && item.entity_id) {
-      setFocusedConversationId(item.entity_id);
+    } else if (item.entity_type === 'conversation') {
+      setFocusedConversationId(refId);
       setActiveSection('chats');
-    } else if (item.entity_type === 'profile' && item.entity_id) {
-      setFocusedUserId(item.entity_id);
+    } else if (item.entity_type === 'profile') {
+      setFocusedUserId(refId);
       setActiveSection('users');
     }
   }, []);
@@ -1296,7 +1303,8 @@ function ArkanAppShell() {
                     await markEntityNotificationsRead('conversation', convId);
                     setNotifications((prev) =>
                       prev.map((n) =>
-                        n.entity_type === 'conversation' && n.entity_id === convId
+                        n.entity_type === 'conversation' &&
+                        (n.reference_id ?? n.entity_id) === convId
                           ? { ...n, is_read: true }
                           : n
                       )

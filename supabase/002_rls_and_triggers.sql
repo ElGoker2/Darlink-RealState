@@ -83,12 +83,13 @@ begin
   values (new.id, user_full_name, new.email, requested_role)
   on conflict (id) do nothing;
 
-  insert into public.notifications (type, title, message, entity_type, entity_id)
+  insert into public.notifications (recipient_id, for_admins_only, type, title, body, reference_id)
   values (
+    null,
+    true,
     'new_signup',
     'تسجيل مستخدم جديد',
     format('انضم %s (%s) إلى المنصة.', user_full_name, coalesce(new.email, 'بدون بريد')),
-    'profile',
     new.id
   );
 
@@ -227,7 +228,7 @@ begin
 
   if to_regclass('public.notifications') is not null then
     delete from public.notifications
-      where entity_type = 'property' and entity_id = old.id;
+      where reference_id = old.id;
   end if;
 
   return old;
@@ -247,7 +248,6 @@ set search_path = public
 as $$
 declare
   has_buyer_id boolean := false;
-  has_counterparty_id boolean := false;
   has_recipient_id boolean := false;
   has_joined_admin_id boolean := false;
   has_broker_id boolean := false;
@@ -262,11 +262,6 @@ begin
 
     select exists (
       select 1 from information_schema.columns
-      where table_schema = 'public' and table_name = 'conversations' and column_name = 'counterparty_id'
-    ) into has_counterparty_id;
-
-    select exists (
-      select 1 from information_schema.columns
       where table_schema = 'public' and table_name = 'conversations' and column_name = 'recipient_id'
     ) into has_recipient_id;
 
@@ -277,9 +272,6 @@ begin
 
     if has_buyer_id then
       conv_where := 'buyer_id = $1';
-    end if;
-    if has_counterparty_id then
-      conv_where := case when conv_where <> '' then conv_where || ' or ' else '' end || 'counterparty_id = $1';
     end if;
     if has_recipient_id then
       conv_where := case when conv_where <> '' then conv_where || ' or ' else '' end || 'recipient_id = $1';
@@ -335,7 +327,7 @@ begin
 
   if to_regclass('public.notifications') is not null then
     delete from public.notifications
-      where entity_type = 'profile' and entity_id = old.id;
+      where recipient_id = old.id or reference_id = old.id;
   end if;
 
   return old;
@@ -356,12 +348,13 @@ set search_path = public
 as $$
 begin
   if new.status = 'pending_review' and (tg_op = 'INSERT' or old.status is distinct from 'pending_review') then
-    insert into public.notifications (type, title, message, entity_type, entity_id)
+    insert into public.notifications (recipient_id, for_admins_only, type, title, body, reference_id)
     values (
+      null,
+      true,
       'property_pending',
       'عقار بانتظار المراجعة',
       format('تم إرسال عقار للمراجعة: "%s" في %s - %s.', new.title, new.city, new.district),
-      'property',
       new.id
     );
   end if;
@@ -447,8 +440,10 @@ begin
       set has_violation = true, last_message_at = now()
       where id = new.conversation_id;
 
-    insert into public.notifications (type, title, message, entity_type, entity_id)
+    insert into public.notifications (recipient_id, for_admins_only, type, title, body, reference_id)
     values (
+      null,
+      true,
       'chat_violation',
       'مخالفة في محادثة مراقبة',
       format(
@@ -457,7 +452,6 @@ begin
         coalesce(nullif(trim(sender_name), ''), 'مستخدم'),
         case when prop_title is not null then format(' (عقار: %s)', prop_title) else '' end
       ),
-      'conversation',
       new.conversation_id
     );
   else
@@ -696,17 +690,28 @@ create policy "messages_insert_non_banned_participant_or_admin"
     )
   );
 
--- 7. NOTIFICATIONS (Admin & Staff only)
+-- 7. NOTIFICATIONS (Admin sees all; users see only their own non-admin-only notifications)
+drop policy if exists "notifications_select_admin" on public.notifications;
 create policy "notifications_select_admin"
   on public.notifications for select
   to authenticated
-  using (public.is_admin());
+  using (
+    public.is_admin()
+    or (recipient_id = auth.uid() and coalesce(for_admins_only, false) = false)
+  );
 
+drop policy if exists "notifications_update_admin" on public.notifications;
 create policy "notifications_update_admin"
   on public.notifications for update
   to authenticated
-  using (public.is_admin())
-  with check (public.is_admin());
+  using (
+    public.is_admin()
+    or (recipient_id = auth.uid() and coalesce(for_admins_only, false) = false)
+  )
+  with check (
+    public.is_admin()
+    or (recipient_id = auth.uid() and coalesce(for_admins_only, false) = false)
+  );
 
 -- 8. SUPPORT TICKETS (User creates/reads own; Admin manages all)
 drop trigger if exists trg_support_tickets_updated_at on public.support_tickets;
