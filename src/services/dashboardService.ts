@@ -60,6 +60,29 @@ export async function signOutAdmin() {
   if (error) throw error;
 }
 
+export async function sendPasswordResetEmail(email: string): Promise<void> {
+  const client = requireClient();
+  const trimmed = email.trim();
+  if (!trimmed) {
+    throw new Error('يرجى إدخال البريد الإلكتروني أولاً.');
+  }
+  const redirectTo =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/set-password`
+      : undefined;
+  const { error } = await client.auth.resetPasswordForEmail(
+    trimmed,
+    redirectTo ? { redirectTo } : undefined
+  );
+  if (error) throw error;
+}
+
+export async function updateAccountPassword(password: string): Promise<void> {
+  const client = requireClient();
+  const { error } = await client.auth.updateUser({ password });
+  if (error) throw error;
+}
+
 export class DatabaseGrantsError extends Error {
   readonly code = '42501';
   constructor(message?: string) {

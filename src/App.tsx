@@ -69,6 +69,7 @@ import {
 import { Sidebar } from './components/Sidebar';
 import { TopBar, type AppPortalMode } from './components/TopBar';
 import { AuthGateModal } from './components/AuthGateModal';
+import { SetPasswordView } from './components/SetPasswordView';
 import { NotificationsView } from './components/NotificationsView';
 import { PropertyQueueView } from './components/PropertyQueueView';
 import { UsersManagementView } from './components/UsersManagementView';
@@ -79,9 +80,37 @@ import {
   type UserPortalTab,
 } from './components/user/UserPortalShell';
 
+const isSetPasswordPathname = (pathname: string): boolean =>
+  /^\/set-password\/?$/i.test(pathname);
+
 function ArkanAppShell() {
   const { locale, isRtl } = usePreferences();
   const t = getDict(locale);
+
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const isSetPasswordRoute = isSetPasswordPathname(currentPath);
+  const isSetPasswordRouteRef = useRef(isSetPasswordRoute);
+  isSetPasswordRouteRef.current = isSetPasswordRoute;
+
+  const navigateToPath = useCallback((path: string, replace = false) => {
+    if (typeof window !== 'undefined') {
+      const method = replace ? 'replaceState' : 'pushState';
+      window.history[method]({}, document.title, path);
+      setCurrentPath(new URL(path, window.location.origin).pathname);
+    } else {
+      setCurrentPath(path);
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setCurrentPath(window.location.pathname);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const [portalMode, setPortalMode] = useState<AppPortalMode>('user');
   const [activeSection, setActiveSection] =
@@ -347,6 +376,24 @@ function ArkanAppShell() {
   useEffect(() => {
     if (!supabase) return;
 
+    const urlHash = window.location.hash || '';
+    const urlParams = new URLSearchParams(window.location.search);
+    const isRecoveryUrl =
+      urlHash.includes('type=recovery') ||
+      urlHash.includes('type=invite') ||
+      urlParams.get('type') === 'recovery' ||
+      urlParams.get('type') === 'invite';
+
+    if (isRecoveryUrl && !isSetPasswordPathname(window.location.pathname)) {
+      isSetPasswordRouteRef.current = true;
+      window.history.replaceState(
+        {},
+        document.title,
+        `/set-password${window.location.search}${window.location.hash}`
+      );
+      setCurrentPath('/set-password');
+    }
+
     let hadSession = false;
 
     supabase.auth.getSession().then(({ data }) => {
@@ -358,10 +405,25 @@ function ArkanAppShell() {
     const { data: listener } = supabase.auth.onAuthStateChange(
       (event, session) => {
         const nextUser = session?.user ?? null;
+        if (event === 'PASSWORD_RECOVERY') {
+          isSetPasswordRouteRef.current = true;
+          if (!isSetPasswordPathname(window.location.pathname)) {
+            window.history.replaceState(
+              {},
+              document.title,
+              `/set-password${window.location.search}${window.location.hash}`
+            );
+            setCurrentPath('/set-password');
+          }
+          setAuthUser(nextUser);
+          hadSession = Boolean(nextUser);
+          return;
+        }
         if (
           !nextUser &&
           (hadSession || hadLoadedProfileRef.current) &&
-          !manualSignOutRef.current
+          !manualSignOutRef.current &&
+          !isSetPasswordRouteRef.current
         ) {
           if (!deletedAccountHandlingRef.current) {
             if (event === 'SIGNED_OUT') {
@@ -391,7 +453,7 @@ function ArkanAppShell() {
         setDbGrantsMissing(false);
         hadLoadedProfileRef.current = true;
         setProfile(p);
-        if (routedUserIdRef.current !== p.id) {
+        if (routedUserIdRef.current !== p.id && !isSetPasswordRouteRef.current) {
           routedUserIdRef.current = p.id;
           routeByProfile(p);
         }
@@ -975,6 +1037,34 @@ function ArkanAppShell() {
             : t.sectionTitles.userChats;
 
   const showMobilePortalSwitcher = Boolean(profile && isAdmin);
+
+  if (isSetPasswordRoute) {
+    return (
+      <SetPasswordView
+        onComplete={(sessionUser) => {
+          isSetPasswordRouteRef.current = false;
+          routedUserIdRef.current = null;
+          navigateToPath('/', true);
+          showSuccess(
+            locale === 'ar'
+              ? 'تم تعيين كلمة المرور بنجاح.'
+              : 'Password set successfully.'
+          );
+          if (sessionUser) {
+            if (authUser?.id === sessionUser.id && profile) {
+              routedUserIdRef.current = profile.id;
+              routeByProfile(profile);
+            }
+            setAuthUser(sessionUser);
+          }
+        }}
+        onGoHome={() => {
+          isSetPasswordRouteRef.current = false;
+          navigateToPath('/', true);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen">

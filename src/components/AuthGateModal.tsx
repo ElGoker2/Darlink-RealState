@@ -1,6 +1,9 @@
 import { useState, type FormEvent } from 'react';
-import { Building2, Lock, Search, X } from 'lucide-react';
-import { signInAdmin } from '../services/dashboardService';
+import { Building2, Lock, Mail, Search, X } from 'lucide-react';
+import {
+  sendPasswordResetEmail,
+  signInAdmin,
+} from '../services/dashboardService';
 import { signUpUserAccount } from '../services/userPortalService';
 import { usePreferences } from '../contexts/AppPreferencesContext';
 import { getDict } from '../lib/i18n';
@@ -39,6 +42,12 @@ function formatAuthSubmitError(err: unknown, locale: 'ar' | 'en'): string {
       : 'This email is already registered. Please switch to Sign In.';
   }
 
+  if (raw.includes('rate limit') || raw.includes('too many requests')) {
+    return locale === 'ar'
+      ? 'تم إرسال طلبات كثيرة خلال وقت قصير. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.'
+      : 'Too many requests. Please wait a moment before trying again.';
+  }
+
   return formatAppError(
     err,
     locale === 'ar'
@@ -55,7 +64,7 @@ export function AuthGateModal({
   const { locale } = usePreferences();
   const t = getDict(locale);
 
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [mode, setMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,6 +81,11 @@ export function AuthGateModal({
     setInfo(null);
     setLoading(true);
     try {
+      if (mode === 'forgot') {
+        await sendPasswordResetEmail(email);
+        setInfo(t.auth.resetSentSuccess);
+        return;
+      }
       if (mode === 'signin') {
         await signInAdmin(email, password);
         onAuthenticated('signin');
@@ -105,7 +119,8 @@ export function AuthGateModal({
         !raw.includes('invalid login credentials') &&
         !raw.includes('invalid_credentials') &&
         !raw.includes('email not confirmed') &&
-        !raw.includes('user already registered')
+        !raw.includes('user already registered') &&
+        !raw.includes('rate limit')
       ) {
         console.warn('[auth] submit warning:', err);
       }
@@ -121,12 +136,25 @@ export function AuthGateModal({
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-[var(--color-primary)] dark:text-[#93C5FD]">
-              <Lock className="h-4 w-4" />
+              {mode === 'forgot' ? (
+                <Mail className="h-4 w-4" />
+              ) : (
+                <Lock className="h-4 w-4" />
+              )}
               <span className="text-xs font-semibold">{t.auth.badge}</span>
             </div>
             <h2 className="font-display text-lg font-bold text-[var(--color-text-primary)]">
-              {mode === 'signin' ? t.auth.loginTitle : t.auth.signupTitle}
+              {mode === 'signin'
+                ? t.auth.loginTitle
+                : mode === 'signup'
+                  ? t.auth.signupTitle
+                  : t.auth.resetTitle}
             </h2>
+            {mode === 'forgot' && (
+              <p className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                {t.auth.resetDesc}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -224,25 +252,42 @@ export function AuthGateModal({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="auth-password"
-              className="block text-xs font-semibold text-[#0F2D5C] dark:text-slate-300"
-            >
-              {t.auth.password}
-            </label>
-            <input
-              id="auth-password"
-              type="password"
-              required
-              minLength={6}
-              dir="ltr"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="glass-input"
-            />
-          </div>
+          {mode !== 'forgot' && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="auth-password"
+                  className="block text-xs font-semibold text-[#0F2D5C] dark:text-slate-300"
+                >
+                  {t.auth.password}
+                </label>
+                {mode === 'signin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('forgot');
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="text-[11px] font-semibold text-[var(--color-secondary)] hover:underline"
+                  >
+                    {t.auth.forgotPasswordLink}
+                  </button>
+                )}
+              </div>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={6}
+                dir="ltr"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="glass-input"
+              />
+            </div>
+          )}
 
           {info && (
             <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
@@ -262,23 +307,41 @@ export function AuthGateModal({
             className="glass-btn-primary w-full py-2.5 text-sm"
           >
             {loading
-              ? t.auth.verifying
+              ? mode === 'forgot'
+                ? t.auth.resetSending
+                : t.auth.verifying
               : mode === 'signin'
                 ? t.auth.loginBtn
-                : t.auth.signupBtn}
+                : mode === 'signup'
+                  ? t.auth.signupBtn
+                  : t.auth.resetSendBtn}
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMode(mode === 'signin' ? 'signup' : 'signin');
-              setError(null);
-              setInfo(null);
-            }}
-            className="w-full text-center text-xs font-semibold text-[var(--color-secondary)] hover:underline"
-          >
-            {mode === 'signin' ? t.auth.switchToSignup : t.auth.switchToLogin}
-          </button>
+          {mode === 'forgot' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setError(null);
+                setInfo(null);
+              }}
+              className="w-full text-center text-xs font-semibold text-[var(--color-secondary)] hover:underline"
+            >
+              {t.auth.backToLogin}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setMode(mode === 'signin' ? 'signup' : 'signin');
+                setError(null);
+                setInfo(null);
+              }}
+              className="w-full text-center text-xs font-semibold text-[var(--color-secondary)] hover:underline"
+            >
+              {mode === 'signin' ? t.auth.switchToSignup : t.auth.switchToLogin}
+            </button>
+          )}
         </form>
       </div>
     </div>

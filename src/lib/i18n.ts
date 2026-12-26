@@ -93,6 +93,30 @@ export const DICTIONARY = {
       signinSuccess: 'تم تسجيل الدخول بنجاح.',
       accountDeletedNotice:
         'تم حذف هذا الحساب أو انتهت صلاحيته. تم تسجيل خروجك وإعادة توجيهك إلى شاشة تسجيل الدخول.',
+      forgotPasswordLink: 'نسيت كلمة المرور / تعيين كلمة مرور جديدة؟',
+      resetTitle: 'تعيين / إعادة تعيين كلمة المرور',
+      resetDesc:
+        'أدخل بريدك الإلكتروني وسنرسل لك رابطاً آمناً لتعيين كلمة مرور جديدة.',
+      resetSendBtn: 'إرسال رابط تعيين كلمة المرور',
+      resetSending: 'جارٍ إرسال الرابط...',
+      resetSentSuccess:
+        'تم إرسال رابط تعيين كلمة المرور إلى بريدك الإلكتروني. يرجى فتح الرسالة والضغط على الرابط لإكمال تعيين كلمة المرور.',
+      backToLogin: 'العودة إلى تسجيل الدخول',
+      setPasswordTitle: 'تعيين كلمة المرور',
+      setPasswordSubtitle:
+        'أدخل كلمة المرور الجديدة وأكّدها لتفعيل الدخول الآمن إلى حسابك.',
+      newPasswordLabel: 'كلمة المرور الجديدة',
+      confirmPasswordLabel: 'تأكيد كلمة المرور الجديدة',
+      setPasswordBtn: 'تعيين كلمة المرور',
+      setPasswordSaving: 'جارٍ تعيين كلمة المرور...',
+      setPasswordMismatch: 'كلمتا المرور غير متطابقتين.',
+      setPasswordTooShort: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.',
+      setPasswordSuccess: 'تم تعيين كلمة المرور بنجاح! جارٍ نقلك إلى حسابك...',
+      setPasswordChecking: 'جارٍ التحقق من رابط تعيين كلمة المرور...',
+      setPasswordInvalidLink:
+        'رابط تعيين كلمة المرور غير صالح أو انتهت صلاحيته. أدخل بريدك الإلكتروني أدناه لطلب رابط جديد.',
+      requestNewResetLink: 'إرسال رابط جديد',
+      returnToHome: 'العودة إلى Darlink',
     },
     notifications: {
       unread: 'غير مقروءة',
@@ -567,6 +591,30 @@ export const DICTIONARY = {
       signinSuccess: 'Signed in successfully.',
       accountDeletedNotice:
         'This account has been deleted or is no longer active. You have been signed out — please sign in again.',
+      forgotPasswordLink: 'Forgot password / set a new password?',
+      resetTitle: 'Set / Reset Password',
+      resetDesc:
+        'Enter your email address and we will send you a secure link to set a new password.',
+      resetSendBtn: 'Send Password Reset Link',
+      resetSending: 'Sending link...',
+      resetSentSuccess:
+        'A password reset link has been sent to your email address. Open the email and follow the link to set your password.',
+      backToLogin: 'Back to Sign In',
+      setPasswordTitle: 'Set Password',
+      setPasswordSubtitle:
+        'Enter and confirm your new password to secure your Darlink account.',
+      newPasswordLabel: 'New password',
+      confirmPasswordLabel: 'Confirm new password',
+      setPasswordBtn: 'Set Password',
+      setPasswordSaving: 'Saving password...',
+      setPasswordMismatch: 'Passwords do not match.',
+      setPasswordTooShort: 'Password must be at least 6 characters.',
+      setPasswordSuccess: 'Password set successfully! Redirecting to your account...',
+      setPasswordChecking: 'Verifying password reset link...',
+      setPasswordInvalidLink:
+        'This password reset link is invalid or has expired. Enter your email below to request a new link.',
+      requestNewResetLink: 'Send New Link',
+      returnToHome: 'Return to Darlink',
     },
     notifications: {
       unread: 'Unread',
