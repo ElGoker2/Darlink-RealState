@@ -1132,43 +1132,28 @@ export function subscribeAdminDashboardRealtime(callbacks: {
     .subscribe();
 }
 
-export function subscribeConversationMessages(
+export function subscribeConversationUpdates(
   conversationId: string,
-  callbacks: {
-    onMessageInsert: (message: ChatMessage) => void;
-    onMessageUpdate?: (message: ChatMessage) => void;
-  }
+  onConversationUpdate: (conversation: ConversationRecord) => void
 ): RealtimeChannel | null {
   if (!supabase || !conversationId) return null;
 
   return supabase
-    .channel(`darlink-conversation-${conversationId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'messages',
-        filter: `conversation_id=eq.${conversationId}`,
-      },
-      (payload) => {
-        callbacks.onMessageInsert(
-          normalizeMessageRow(payload.new as Record<string, unknown>)
-        );
-      }
-    )
+    .channel(`darlink-conversation-meta-${conversationId}`)
     .on(
       'postgres_changes',
       {
         event: 'UPDATE',
         schema: 'public',
-        table: 'messages',
-        filter: `conversation_id=eq.${conversationId}`,
+        table: 'conversations',
+        filter: `id=eq.${conversationId}`,
       },
       (payload) => {
-        callbacks.onMessageUpdate?.(
-          normalizeMessageRow(payload.new as Record<string, unknown>)
-        );
+        if (payload.new && typeof payload.new === 'object') {
+          onConversationUpdate(
+            normalizeConversationRow(payload.new as Record<string, unknown>)
+          );
+        }
       }
     )
     .subscribe();
