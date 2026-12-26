@@ -1131,3 +1131,45 @@ export function subscribeAdminDashboardRealtime(callbacks: {
     )
     .subscribe();
 }
+
+export function subscribeConversationMessages(
+  conversationId: string,
+  callbacks: {
+    onMessageInsert: (message: ChatMessage) => void;
+    onMessageUpdate?: (message: ChatMessage) => void;
+  }
+): RealtimeChannel | null {
+  if (!supabase || !conversationId) return null;
+
+  return supabase
+    .channel(`darlink-conversation-${conversationId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'messages',
+        filter: `conversation_id=eq.${conversationId}`,
+      },
+      (payload) => {
+        callbacks.onMessageInsert(
+          normalizeMessageRow(payload.new as Record<string, unknown>)
+        );
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `conversation_id=eq.${conversationId}`,
+      },
+      (payload) => {
+        callbacks.onMessageUpdate?.(
+          normalizeMessageRow(payload.new as Record<string, unknown>)
+        );
+      }
+    )
+    .subscribe();
+}
