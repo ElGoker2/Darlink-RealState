@@ -186,12 +186,14 @@ export function UserChatView({
         onError(formatAppError(err, t.userChat.loadError));
       });
 
-    const msgChannel = subscribeConversationMessages(selected.id, (msg) => {
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === msg.id)) return prev;
-        return [...prev, msg];
-      });
-      onMarkConversationRead?.(selected.id, msg.created_at);
+    const msgChannel = subscribeConversationMessages(selected.id, {
+      onMessageInsert: (msg) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          return [...prev, msg];
+        });
+        onMarkConversationRead?.(selected.id, msg.created_at);
+      },
     });
 
     const convChannel = subscribeConversationUpdates(selected.id, (updated) => {

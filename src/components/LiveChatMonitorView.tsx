@@ -231,11 +231,13 @@ export function LiveChatMonitorView({
         if (active) setLoadingMessages(false);
       });
 
-    const channel = subscribeConversationMessages(selected.id, (newMsg) => {
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === newMsg.id)) return prev;
-        return [...prev, newMsg];
-      });
+    const channel = subscribeConversationMessages(selected.id, {
+      onMessageInsert: (newMsg) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === newMsg.id)) return prev;
+          return [...prev, newMsg];
+        });
+      },
     });
 
     return () => {

@@ -99,17 +99,12 @@ export function Sidebar({
   const sidebarContent = (
     <div className="flex h-full flex-col border-e border-[var(--color-border-subtle)] bg-[var(--color-surface-card)]/94 shadow-[4px_0_24px_rgba(15,45,92,0.04)] backdrop-blur-xl">
       {/* Brand header */}
-      <div className="flex h-16 items-center justify-between border-b border-[var(--color-border-subtle)] px-5">
-        <div className="flex items-center gap-2.5">
-          <div className="nav-pill-active flex h-9 w-9 items-center justify-center rounded-xl">
-            <Building2 className="h-4.5 w-4.5" />
-          </div>
-          <div className="flex flex-col leading-tight">
-            <DarlinkBrand size="md" />
-            <span className="text-[10px] font-semibold text-[var(--color-secondary)] whitespace-nowrap">
-              {t.portalAdmin}
-            </span>
-          </div>
+      <div className="flex min-h-16 items-center justify-between border-b border-[var(--color-border-subtle)] px-5 py-2.5">
+        <div className="flex flex-col leading-tight">
+          <DarlinkBrand size="md" />
+          <span className="mt-0.5 text-[10px] font-semibold text-[var(--color-secondary)] whitespace-nowrap">
+            {t.portalAdmin}
+          </span>
         </div>
         <button
           type="button"

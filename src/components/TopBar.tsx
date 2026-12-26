@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   BadgeCheck,
-  Building2,
   Globe,
   LogIn,
   Menu,
@@ -80,12 +79,6 @@ export function TopBar({
                 </span>
               )}
             </button>
-          )}
-
-          {portalMode === 'user' && (
-            <div className="nav-pill-active flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-              <Building2 className="h-5 w-5" />
-            </div>
           )}
 
           <div className="flex min-w-0 items-center gap-2 text-sm sm:gap-2.5">

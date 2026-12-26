@@ -428,19 +428,39 @@ export function BuyerPortalView({
             className="arch-glass-input font-mono tabular-nums"
           />
 
-          <select
-            value={minRooms}
-            onChange={(e) => setMinRooms(e.target.value)}
-            aria-label={t.buyer.roomsAny}
-            className="arch-glass-input"
-          >
-            <option value="">{t.buyer.roomsAny}</option>
-            <option value="1">1+</option>
-            <option value="2">2+</option>
-            <option value="3">3+</option>
-            <option value="4">4+</option>
-            <option value="5">5+</option>
-          </select>
+          <div className="space-y-2">
+            <select
+              value={['1', '2', '3', '4', '5'].includes(minRooms) ? minRooms : minRooms ? 'other' : ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === 'other') {
+                  setMinRooms('6');
+                } else {
+                  setMinRooms(val);
+                }
+              }}
+              aria-label={t.buyer.roomsAny}
+              className="arch-glass-input"
+            >
+              <option value="">{t.buyer.roomsAny}</option>
+              <option value="1">1+</option>
+              <option value="2">2+</option>
+              <option value="3">3+</option>
+              <option value="4">4+</option>
+              <option value="5">5+</option>
+              <option value="other">{locale === 'ar' ? 'أخرى (رقم مخصص)...' : 'Other (Custom)...'}</option>
+            </select>
+            {minRooms && !['1', '2', '3', '4', '5', ''].includes(minRooms) && (
+              <input
+                type="number"
+                min={1}
+                value={minRooms}
+                onChange={(e) => setMinRooms(e.target.value)}
+                placeholder={locale === 'ar' ? 'أدخل عدد الغرف...' : 'Enter rooms...'}
+                className="arch-glass-input font-mono tabular-nums"
+              />
+            )}
+          </div>
         </div>
 
         <div className="mt-6 flex flex-wrap items-center justify-end gap-3.5 border-t border-[#DCE7F5]/20 pt-5">

@@ -111,6 +111,8 @@ export function SellerPortalView({
   const [paymentTerms, setPaymentTerms] = useState<PaymentTerms>('cash');
   const [areaSqm, setAreaSqm] = useState('');
   const [rooms, setRooms] = useState('3');
+  const [roomsCustom, setRoomsCustom] = useState('');
+  const [isOtherRooms, setIsOtherRooms] = useState(false);
   const [bathrooms, setBathrooms] = useState('2');
   const [floorNumber, setFloorNumber] = useState('1');
   const [finishingStatus, setFinishingStatus] =
@@ -288,6 +290,8 @@ export function SellerPortalView({
     setPaymentTerms('cash');
     setAreaSqm('');
     setRooms('3');
+    setRoomsCustom('');
+    setIsOtherRooms(false);
     setBathrooms('2');
     setFloorNumber('1');
     setFinishingStatus('super_lux');
@@ -390,6 +394,16 @@ export function SellerPortalView({
       // Single source of truth: top offer type & payment/rent selector
       const effectivePaymentTerms: PaymentTerms = isRentOnly ? 'cash' : paymentTerms;
 
+      const effectiveRooms = isOtherRooms ? Number(roomsCustom) : Number(rooms);
+      if (!Number.isFinite(effectiveRooms) || effectiveRooms < 0) {
+        onError(
+          locale === 'ar'
+            ? 'يرجى إدخال عدد غرف صحيح.'
+            : 'Please enter a valid number of rooms.'
+        );
+        return;
+      }
+
       await submitPropertyWithImages({
         ownerId: profile.id,
         title,
@@ -400,7 +414,7 @@ export function SellerPortalView({
         price: numericPrice,
         paymentTerms: effectivePaymentTerms,
         areaSqm: numericArea,
-        rooms: Number(rooms) || 0,
+        rooms: effectiveRooms,
         bathrooms: Number(bathrooms) || 0,
         floorNumber: Number(floorNumber) || 0,
         finishingStatus,
@@ -746,17 +760,59 @@ export function SellerPortalView({
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2 sm:col-span-2 lg:col-span-1">
                 <label className="listing-form-label">
                   {t.seller.roomsLabel}
                 </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={rooms}
-                  onChange={(e) => setRooms(e.target.value)}
-                  className="listing-form-input font-mono tabular-nums"
-                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {['1', '2', '3', '4', '5'].map((num) => {
+                    const active = !isOtherRooms && rooms === num;
+                    return (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => {
+                          setIsOtherRooms(false);
+                          setRooms(num);
+                        }}
+                        className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-all ${
+                          active
+                            ? 'bg-[#0F2D5C] text-white shadow-md dark:bg-white dark:text-[#0A192F]'
+                            : 'bg-white/80 border border-[#DCE7F5] text-[#0F2D5C] hover:bg-[#EBF2FA] dark:bg-[#0A192F]/60 dark:border-[#2A4E7E] dark:text-[#EBF2FA]'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOtherRooms(true);
+                      if (!roomsCustom) setRoomsCustom('6');
+                    }}
+                    className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-all ${
+                      isOtherRooms
+                        ? 'bg-[#0F2D5C] text-white shadow-md dark:bg-white dark:text-[#0A192F]'
+                        : 'bg-white/80 border border-[#DCE7F5] text-[#0F2D5C] hover:bg-[#EBF2FA] dark:bg-[#0A192F]/60 dark:border-[#2A4E7E] dark:text-[#EBF2FA]'
+                    }`}
+                  >
+                    {locale === 'ar' ? 'أخرى' : 'Other'}
+                  </button>
+                </div>
+                {isOtherRooms && (
+                  <div className="mt-2.5">
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={roomsCustom}
+                      onChange={(e) => setRoomsCustom(e.target.value)}
+                      placeholder={locale === 'ar' ? 'أدخل عدد الغرف المخصص...' : 'Enter custom rooms...'}
+                      className="listing-form-input font-mono tabular-nums"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
