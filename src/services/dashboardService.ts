@@ -989,28 +989,30 @@ export async function sendAdminMessage(params: {
     throw new Error('لا يمكن إرسال رسالة فارغة.');
   }
 
+  // Primary payload uses live Supabase `messages.content` column directly;
+  // `body` variants remain strictly as fallback for alternate schemas.
   const candidatePayloads: Array<Record<string, unknown>> = [
     {
       conversation_id: params.conversationId,
       sender_id: effectiveAdminId,
       sender_role: 'admin',
-      body: trimmed,
+      content: trimmed,
+    },
+    {
+      conversation_id: params.conversationId,
+      sender_id: effectiveAdminId,
+      content: trimmed,
     },
     {
       conversation_id: params.conversationId,
       sender_id: effectiveAdminId,
       sender_role: 'admin',
-      content: trimmed,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveAdminId,
       body: trimmed,
     },
     {
       conversation_id: params.conversationId,
       sender_id: effectiveAdminId,
-      content: trimmed,
+      body: trimmed,
     },
   ];
 

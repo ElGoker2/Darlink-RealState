@@ -951,19 +951,49 @@ export async function sendUserChatMessage(params: {
       }
     : {};
 
+  // Primary payload uses live Supabase `messages.content` column directly;
+  // narrower `content` and legacy `body`/`message` payloads remain as safe fallbacks.
   const candidatePayloads: Array<Record<string, unknown>> = [
     {
       conversation_id: params.conversationId,
       sender_id: effectiveSenderId,
       sender_role: params.senderRole,
-      body: trimmed,
+      content: trimmed,
+      ...flagMetadata,
+    },
+    ...(check.isFlagged
+      ? [
+          {
+            conversation_id: params.conversationId,
+            sender_id: effectiveSenderId,
+            sender_role: params.senderRole,
+            content: trimmed,
+            is_flagged: true,
+          },
+          {
+            conversation_id: params.conversationId,
+            sender_id: effectiveSenderId,
+            sender_role: params.senderRole,
+            content: trimmed,
+          },
+        ]
+      : []),
+    {
+      conversation_id: params.conversationId,
+      sender_id: effectiveSenderId,
+      content: trimmed,
       ...flagMetadata,
     },
     {
       conversation_id: params.conversationId,
       sender_id: effectiveSenderId,
-      sender_role: params.senderRole,
       content: trimmed,
+    },
+    {
+      conversation_id: params.conversationId,
+      sender_id: effectiveSenderId,
+      sender_role: params.senderRole,
+      body: trimmed,
       ...flagMetadata,
     },
     ...(check.isFlagged
@@ -988,11 +1018,6 @@ export async function sendUserChatMessage(params: {
       sender_id: effectiveSenderId,
       body: trimmed,
       ...flagMetadata,
-    },
-    {
-      conversation_id: params.conversationId,
-      sender_id: effectiveSenderId,
-      content: trimmed,
     },
     {
       conversation_id: params.conversationId,
