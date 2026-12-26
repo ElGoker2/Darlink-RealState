@@ -43,10 +43,10 @@ export function DarlinkBrand({
       className={`inline-flex items-center gap-2.5 font-display leading-none tracking-[-0.025em] whitespace-nowrap select-none ${sizeClass} ${className}`}
     >
       <span
-        className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#04153b] shadow-sm ring-1 ring-[#DCE7F5]/70 dark:ring-[#3B7DD8]/35 ${iconSize}`}
+        className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#0c3270] shadow-sm ring-1 ring-[#DCE7F5]/70 dark:ring-[#3B7DD8]/35 ${iconSize}`}
       >
         <img
-          src="/web-app-manifest-192x192.png"
+          src="/assets/aistudio/web-app-manifest-192x192_d8f76a65.png"
           alt="Darlink"
           className="h-full w-full object-contain"
         />
