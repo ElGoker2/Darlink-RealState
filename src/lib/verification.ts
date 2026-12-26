@@ -61,10 +61,5 @@ export function isUserVerified(
   user: { id?: string; is_verified?: boolean | null } | null | undefined
 ): boolean {
   if (!user) return false;
-  if (typeof user.is_verified === 'boolean') return user.is_verified;
-  if (user.id) {
-    const localOverride = getLocalUserVerified(user.id);
-    if (typeof localOverride === 'boolean') return localOverride;
-  }
-  return false;
+  return Boolean(user.is_verified);
 }

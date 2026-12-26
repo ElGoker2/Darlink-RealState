@@ -14,14 +14,15 @@ grant execute on function public.is_banned() to authenticated;
 -- 2. Table grants (row-level authorization remains strictly enforced by RLS)
 grant select on public.properties to anon;
 grant select on public.property_images to anon;
-grant select (id, full_name, avatar_url, role) on public.profiles to anon;
+grant select (id, full_name, avatar_url, role, is_verified) on public.profiles to anon;
 
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert, update on public.user_private_details to authenticated;
 grant select, insert, update, delete on public.properties to authenticated;
 grant select, insert, update, delete on public.property_images to authenticated;
 grant select, insert, update on public.conversations to authenticated;
-grant select, insert, update on public.messages to authenticated;
+revoke update on public.messages from authenticated;
+grant select, insert on public.messages to authenticated;
 grant select, update on public.notifications to authenticated;
 grant select, insert, update on public.support_tickets to authenticated;
 
@@ -53,6 +54,7 @@ set search_path = public
 as $$
 begin
   if not public.is_admin() then
+    new.is_verified := old.is_verified;
     new.is_banned := old.is_banned;
     new.ban_reason := old.ban_reason;
     if new.role not in ('buyer', 'seller') or old.role in ('admin', 'broker') then
@@ -184,7 +186,64 @@ drop policy if exists "properties_delete_admin_only" on public.properties;
 create policy "properties_delete_admin_only"
   on public.properties for delete
   to authenticated
-  using (public.is_admin());
+  using (
+    public.is_admin()
+    or (owner_id = auth.uid() and status = 'pending_review' and not public.is_banned())
+  );
+
+drop policy if exists "conversations_select_participants_or_admin" on public.conversations;
+create policy "conversations_select_participants_or_admin"
+  on public.conversations for select
+  to authenticated
+  using (buyer_id = auth.uid() or recipient_id = auth.uid() or public.is_admin());
+
+drop policy if exists "conversations_insert_buyer_non_banned" on public.conversations;
+create policy "conversations_insert_buyer_non_banned"
+  on public.conversations for insert
+  to authenticated
+  with check (
+    buyer_id = auth.uid()
+    and not public.is_banned()
+    and buyer_id <> recipient_id
+    and exists (
+      select 1 from public.properties p
+      where p.id = conversations.property_id
+        and p.status = 'approved'
+    )
+  );
+
+drop policy if exists "messages_select_participants_or_admin" on public.messages;
+create policy "messages_select_participants_or_admin"
+  on public.messages for select
+  to authenticated
+  using (
+    public.is_admin() or exists (
+      select 1 from public.conversations c
+      where c.id = messages.conversation_id
+        and (c.buyer_id = auth.uid() or c.recipient_id = auth.uid())
+    )
+  );
+
+drop policy if exists "messages_insert_non_banned_participant_or_admin" on public.messages;
+create policy "messages_insert_non_banned_participant_or_admin"
+  on public.messages for insert
+  to authenticated
+  with check (
+    sender_id = auth.uid()
+    and not public.is_banned()
+    and (
+      (public.is_admin() and sender_role in ('admin', 'system'))
+      or (
+        sender_role in ('buyer', 'owner', 'broker')
+        and exists (
+          select 1 from public.conversations c
+          where c.id = messages.conversation_id
+            and c.status = 'active'
+            and (c.buyer_id = auth.uid() or c.recipient_id = auth.uid())
+        )
+      )
+    )
+  );
 
 create or replace function public.cleanup_deleted_property_dependents()
 returns trigger
@@ -362,6 +421,7 @@ declare
   prop_id uuid;
   sender_name text;
   prop_title text;
+  is_privileged boolean := false;
 begin
   select status, property_id into conv_status, prop_id
     from public.conversations
@@ -371,11 +431,17 @@ begin
     raise exception 'المحادثة غير موجودة';
   end if;
 
-  if conv_status <> 'active' and coalesce(new.sender_role, 'buyer') <> 'admin' then
+  is_privileged := public.is_admin() or coalesce(auth.role(), '') = 'service_role';
+
+  if not is_privileged and coalesce(new.sender_role, 'buyer') in ('admin', 'system') then
+    new.sender_role := 'buyer';
+  end if;
+
+  if conv_status <> 'active' and not is_privileged then
     raise exception 'هذه المحادثة متوقفة حالياً من قبل الإدارة';
   end if;
 
-  if coalesce(new.sender_role, 'buyer') in ('admin', 'system') then
+  if is_privileged and coalesce(new.sender_role, 'admin') in ('admin', 'system') then
     update public.conversations set last_message_at = now() where id = new.conversation_id;
     return new;
   end if;
@@ -436,5 +502,13 @@ create trigger trg_scan_message_anti_leak
   before insert on public.messages
   for each row execute function public.scan_message_anti_leak();
 
--- 5. Refresh PostgREST schema cache
+-- 5. Enable Realtime on property_images idempotently
+do $$
+begin
+  alter publication supabase_realtime add table public.property_images;
+exception when duplicate_object then
+  null;
+end $$;
+
+-- 6. Refresh PostgREST schema cache
 notify pgrst, 'reload schema';

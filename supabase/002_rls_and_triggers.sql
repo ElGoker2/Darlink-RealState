@@ -111,6 +111,7 @@ set search_path = public
 as $$
 begin
   if not public.is_admin() then
+    new.is_verified := old.is_verified;
     new.is_banned := old.is_banned;
     new.ban_reason := old.ban_reason;
     if new.role not in ('buyer', 'seller') or old.role in ('admin', 'broker') then
@@ -387,6 +388,7 @@ declare
   prop_id uuid;
   sender_name text;
   prop_title text;
+  is_privileged boolean := false;
 begin
   select status, property_id into conv_status, prop_id
     from public.conversations
@@ -396,13 +398,20 @@ begin
     raise exception 'المحادثة غير موجودة';
   end if;
 
+  is_privileged := public.is_admin() or coalesce(auth.role(), '') = 'service_role';
+
+  -- Prevent non-admin users from spoofing admin/system sender_role
+  if not is_privileged and coalesce(new.sender_role, 'buyer') in ('admin', 'system') then
+    new.sender_role := 'buyer';
+  end if;
+
   -- Block non-admin writes when paused or closed
-  if conv_status <> 'active' and coalesce(new.sender_role, 'buyer') <> 'admin' then
+  if conv_status <> 'active' and not is_privileged then
     raise exception 'هذه المحادثة متوقفة حالياً من قبل الإدارة';
   end if;
 
   -- Admin & system messages skip anti-leak filter
-  if coalesce(new.sender_role, 'buyer') in ('admin', 'system') then
+  if is_privileged and coalesce(new.sender_role, 'admin') in ('admin', 'system') then
     update public.conversations set last_message_at = now() where id = new.conversation_id;
     return new;
   end if;
@@ -559,7 +568,10 @@ create policy "properties_update_owner_pending_or_admin"
 create policy "properties_delete_admin_only"
   on public.properties for delete
   to authenticated
-  using (public.is_admin());
+  using (
+    public.is_admin()
+    or (owner_id = auth.uid() and status = 'pending_review' and not public.is_banned())
+  );
 
 -- 4. PROPERTY IMAGES
 create policy "property_images_select_visible"
@@ -630,7 +642,7 @@ create policy "property_images_delete_owner_or_admin"
 create policy "conversations_select_participants_or_admin"
   on public.conversations for select
   to authenticated
-  using (buyer_id = auth.uid() or counterparty_id = auth.uid() or public.is_admin());
+  using (buyer_id = auth.uid() or recipient_id = auth.uid() or public.is_admin());
 
 create policy "conversations_insert_buyer_non_banned"
   on public.conversations for insert
@@ -638,7 +650,7 @@ create policy "conversations_insert_buyer_non_banned"
   with check (
     buyer_id = auth.uid()
     and not public.is_banned()
-    and buyer_id <> counterparty_id
+    and buyer_id <> recipient_id
     and exists (
       select 1 from public.properties p
       where p.id = conversations.property_id
@@ -660,7 +672,7 @@ create policy "messages_select_participants_or_admin"
     public.is_admin() or exists (
       select 1 from public.conversations c
       where c.id = messages.conversation_id
-        and (c.buyer_id = auth.uid() or c.counterparty_id = auth.uid())
+        and (c.buyer_id = auth.uid() or c.recipient_id = auth.uid())
     )
   );
 
@@ -671,12 +683,15 @@ create policy "messages_insert_non_banned_participant_or_admin"
     sender_id = auth.uid()
     and not public.is_banned()
     and (
-      (public.is_admin() and sender_role = 'admin')
-      or exists (
-        select 1 from public.conversations c
-        where c.id = messages.conversation_id
-          and c.status = 'active'
-          and (c.buyer_id = auth.uid() or c.counterparty_id = auth.uid())
+      (public.is_admin() and sender_role in ('admin', 'system'))
+      or (
+        sender_role in ('buyer', 'owner', 'broker')
+        and exists (
+          select 1 from public.conversations c
+          where c.id = messages.conversation_id
+            and c.status = 'active'
+            and (c.buyer_id = auth.uid() or c.recipient_id = auth.uid())
+        )
       )
     )
   );
@@ -730,7 +745,7 @@ grant execute on function public.switch_my_account_role(text) to authenticated;
 -- Public (unauthenticated) browsing of approved listings only
 grant select on public.properties to anon;
 grant select on public.property_images to anon;
-grant select (id, full_name, avatar_url, role) on public.profiles to anon;
+grant select (id, full_name, avatar_url, role, is_verified) on public.profiles to anon;
 
 -- Authenticated users (per-row access enforced by RLS)
 grant select, insert, update on public.profiles to authenticated;

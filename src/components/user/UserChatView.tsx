@@ -28,6 +28,7 @@ import {
   fetchMyConversations,
   sendUserChatMessage,
 } from '../../services/userPortalService';
+import { supabase } from '../../lib/supabase';
 
 const ACTIVE_ACTIVITY_WINDOW_MS = 15 * 60 * 1000;
 
@@ -134,8 +135,43 @@ export function UserChatView({
         if (!cancelled) setLoadingConversations(false);
       });
 
+    const client = supabase;
+    let refreshTimer: number | null = null;
+    const listChannel = client
+      ? client
+          .channel(`user-conversations-list-${profile.id}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'conversations' },
+            () => {
+              if (refreshTimer !== null) {
+                window.clearTimeout(refreshTimer);
+              }
+              refreshTimer = window.setTimeout(() => {
+                refreshTimer = null;
+                fetchMyConversations(profile.id)
+                  .then((rows) => {
+                    if (cancelled) return;
+                    onConversationsLoaded?.(rows);
+                    setConversations(rows);
+                  })
+                  .catch((err) => {
+                    console.warn('[chats] conversations realtime refresh warning:', err);
+                  });
+              }, 250);
+            }
+          )
+          .subscribe()
+      : null;
+
     return () => {
       cancelled = true;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      if (client && listChannel) {
+        void client.removeChannel(listChannel);
+      }
     };
   }, [
     profile?.id,
@@ -193,6 +229,11 @@ export function UserChatView({
           return [...prev, msg];
         });
         onMarkConversationRead?.(selected.id, msg.created_at);
+      },
+      onMessageUpdate: (updated) => {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
+        );
       },
     });
 

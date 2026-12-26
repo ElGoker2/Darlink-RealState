@@ -23,10 +23,6 @@ import {
   isDeletedAccountError,
 } from './lib/normalizers';
 import { clearAllLocalSessionArtifacts } from './lib/roleFallback';
-import {
-  getLocalUserVerified,
-  VERIFICATION_CHANGED_EVENT,
-} from './lib/verification';
 import type {
   ConversationRecord,
   DashboardSection,
@@ -159,55 +155,6 @@ function ArkanAppShell() {
       setPortalMode('user');
     }
   }, [isAdmin, portalMode]);
-
-  // Keep verified badges synchronized across tabs and views
-  useEffect(() => {
-    const handleVerificationSync = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ userId?: string; verified?: boolean }>
-      ).detail;
-      if (!detail?.userId || typeof detail.verified !== 'boolean') return;
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.id === detail.userId ? { ...p, is_verified: detail.verified } : p
-        )
-      );
-      setProfile((curr) =>
-        curr && curr.id === detail.userId
-          ? { ...curr, is_verified: detail.verified }
-          : curr
-      );
-    };
-
-    const handleStorageSync = (event: StorageEvent) => {
-      if (event.key !== 'estora_verified_users_v1') return;
-      setProfiles((prev) =>
-        prev.map((p) => {
-          const override = getLocalUserVerified(p.id);
-          return typeof override === 'boolean'
-            ? { ...p, is_verified: override }
-            : p;
-        })
-      );
-      setProfile((curr) => {
-        if (!curr) return curr;
-        const override = getLocalUserVerified(curr.id);
-        return typeof override === 'boolean'
-          ? { ...curr, is_verified: override }
-          : curr;
-      });
-    };
-
-    window.addEventListener(VERIFICATION_CHANGED_EVENT, handleVerificationSync);
-    window.addEventListener('storage', handleStorageSync);
-    return () => {
-      window.removeEventListener(
-        VERIFICATION_CHANGED_EVENT,
-        handleVerificationSync
-      );
-      window.removeEventListener('storage', handleStorageSync);
-    };
-  }, []);
 
   const routeByProfile = useCallback((p: Profile) => {
     if (p.role === 'admin' && !p.is_banned) {
@@ -834,19 +781,19 @@ function ArkanAppShell() {
 
   const handleToggleVerify = async (userId: string, isVerified: boolean) => {
     try {
-      await setUserVerifiedStatus(userId, isVerified);
+      const result = await setUserVerifiedStatus(userId, isVerified);
       setProfiles((prev) =>
         prev.map((p) =>
-          p.id === userId ? { ...p, is_verified: isVerified } : p
+          p.id === userId ? { ...p, is_verified: result.isVerified } : p
         )
       );
       setProfile((curr) =>
         curr && curr.id === userId
-          ? { ...curr, is_verified: isVerified }
+          ? { ...curr, is_verified: result.isVerified }
           : curr
       );
       showSuccess(
-        isVerified ? t.users.verifySuccess : t.users.unverifySuccess
+        result.isVerified ? t.users.verifySuccess : t.users.unverifySuccess
       );
     } catch (err) {
       console.error('[admin] setUserVerifiedStatus failed:', err);

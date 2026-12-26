@@ -218,6 +218,21 @@ export function SellerPortalView({
       });
 
     const client = supabase;
+    let refreshTimer: number | null = null;
+    const scheduleListingsRefresh = () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        fetchMySubmittedProperties(profile.id)
+          .then((rows) => {
+            if (!cancelled) setMyListings(rows);
+          })
+          .catch(() => undefined);
+      }, 220);
+    };
+
     const channel = client
       ? client
           .channel(`seller-own-properties-${profile.id}`)
@@ -238,11 +253,18 @@ export function SellerPortalView({
                   );
                 }
               }
-              fetchMySubmittedProperties(profile.id)
-                .then((rows) => {
-                  if (!cancelled) setMyListings(rows);
-                })
-                .catch(() => undefined);
+              scheduleListingsRefresh();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'property_images',
+            },
+            () => {
+              scheduleListingsRefresh();
             }
           )
           .subscribe()
@@ -250,6 +272,9 @@ export function SellerPortalView({
 
     return () => {
       cancelled = true;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
       if (client && channel) {
         void client.removeChannel(channel);
       }

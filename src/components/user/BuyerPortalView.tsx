@@ -126,6 +126,15 @@ export function BuyerPortalView({
       });
       if (seq === requestSeqRef.current) {
         setListings(rows);
+        setSelected((curr) => {
+          if (!curr) return null;
+          const refreshed = rows.find((item) => item.id === curr.id);
+          if (!refreshed) {
+            setLightboxState(null);
+            return null;
+          }
+          return refreshed;
+        });
       }
     } catch (err) {
       if (seq === requestSeqRef.current) {
@@ -163,6 +172,17 @@ export function BuyerPortalView({
     const client = supabase;
     if (!isConfigured || !client) return;
 
+    let refreshTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void loadApproved();
+      }, 220);
+    };
+
     const channel = client
       .channel('buyer-approved-properties-realtime')
       .on(
@@ -182,12 +202,29 @@ export function BuyerPortalView({
               });
             }
           }
-          void loadApproved();
+          scheduleRefresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'property_images' },
+        () => {
+          scheduleRefresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles' },
+        () => {
+          scheduleRefresh();
         }
       )
       .subscribe();
 
     return () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
       void client.removeChannel(channel);
     };
   }, [isConfigured, loadApproved]);

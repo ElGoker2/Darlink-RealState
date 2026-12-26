@@ -62,25 +62,42 @@ export function AuthGateModal({
   const [role, setRole] = useState<'buyer' | 'seller'>('buyer');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
   if (!open) return null;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfo(null);
     setLoading(true);
     try {
       if (mode === 'signin') {
         await signInAdmin(email, password);
         onAuthenticated('signin');
+        setEmail('');
+        setPassword('');
+        setFullName('');
+        onClose();
       } else {
-        await signUpUserAccount({ email, password, fullName, role });
+        const res = await signUpUserAccount({ email, password, fullName, role });
+        if (!res.session) {
+          setInfo(
+            locale === 'ar'
+              ? 'تم إنشاء الحساب بنجاح! يرجى فتح بريدك الإلكتروني وتأكيد الحساب عبر الرابط المرسل، ثم تسجيل الدخول.'
+              : 'Account created! Please confirm your email address from your inbox, then sign in.'
+          );
+          setMode('signin');
+          setPassword('');
+          setFullName('');
+          return;
+        }
         onAuthenticated('signup', role);
+        setEmail('');
+        setPassword('');
+        setFullName('');
+        onClose();
       }
-      setEmail('');
-      setPassword('');
-      setFullName('');
-      onClose();
     } catch (err) {
       const msg = formatAuthSubmitError(err, locale);
       const raw = formatAppError(err, '').toLowerCase();
@@ -227,6 +244,12 @@ export function AuthGateModal({
             />
           </div>
 
+          {info && (
+            <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+              {info}
+            </div>
+          )}
+
           {error && (
             <div className="rounded-xl border border-red-400/35 bg-red-500/12 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
               {error}
@@ -250,6 +273,7 @@ export function AuthGateModal({
             onClick={() => {
               setMode(mode === 'signin' ? 'signup' : 'signin');
               setError(null);
+              setInfo(null);
             }}
             className="w-full text-center text-xs font-semibold text-[var(--color-secondary)] hover:underline"
           >

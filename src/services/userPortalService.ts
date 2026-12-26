@@ -19,7 +19,6 @@ import {
 import {
   clearLocalRoleOverride,
   isRlsPolicyError,
-  setLocalRoleOverride,
 } from '../lib/roleFallback';
 import type { Locale } from '../contexts/AppPreferencesContext';
 import type {
@@ -97,20 +96,28 @@ export async function signUpUserAccount(params: {
 
 /** Regular users may only switch between 'buyer' and 'seller'. */
 export async function updateMyAccountRole(
-  userId: string,
+  _userId: string,
   role: 'buyer' | 'seller'
 ): Promise<void> {
   const client = requireClient();
   const safeRole: 'buyer' | 'seller' = role === 'seller' ? 'seller' : 'buyer';
-  await ensureActiveSession();
+  const session = await ensureActiveSession();
+  const effectiveUserId = session.user.id;
 
-  const { error } = await client
+  const { data, error } = await client
     .from('profiles')
     .update({ role: safeRole })
-    .eq('id', userId);
+    .eq('id', effectiveUserId)
+    .select('id, role')
+    .maybeSingle();
 
   if (!error) {
-    clearLocalRoleOverride(userId);
+    if (!data) {
+      throw new Error(
+        'لم يتم تحديث نوع الحساب في قاعدة البيانات (تحقق من صلاحيات التعديل / RLS على جدول profiles).'
+      );
+    }
+    clearLocalRoleOverride(effectiveUserId);
     void client.auth
       .updateUser({
         data: { role: safeRole, darlink_role_override: null },
@@ -123,13 +130,13 @@ export async function updateMyAccountRole(
     throw error;
   }
 
-  // Fallback 1: invoke SECURITY DEFINER RPC if deployed in Supabase
+  // Fallback: invoke SECURITY DEFINER RPC if deployed in Supabase
   const { error: rpcError } = await client.rpc('switch_my_account_role', {
     target_role: safeRole,
   });
 
   if (!rpcError) {
-    clearLocalRoleOverride(userId);
+    clearLocalRoleOverride(effectiveUserId);
     void client.auth
       .updateUser({
         data: { role: safeRole, darlink_role_override: null },
@@ -138,45 +145,44 @@ export async function updateMyAccountRole(
     return;
   }
 
-  // Fallback 2: persist buyer/seller role preference via Supabase Auth user_metadata + local backup
-  setLocalRoleOverride(userId, safeRole);
-  const { error: authUpdateError } = await client.auth.updateUser({
-    data: { role: safeRole, darlink_role_override: safeRole },
-  });
-
-  if (authUpdateError) {
-    console.warn(
-      '[profile] profiles RLS blocked role update and auth metadata fallback failed:',
-      error,
-      authUpdateError
-    );
-    throw error;
-  }
-
-  console.warn(
-    '[profile] profiles table RLS blocked direct role update (42501); saved buyer/seller role via auth metadata fallback. Run supabase/004_fix_grants.sql to sync profiles.role directly.'
+  console.error(
+    '[profile] role update denied by RLS and switch_my_account_role RPC failed. Run supabase/004_fix_grants.sql:',
+    error,
+    rpcError
+  );
+  throw new Error(
+    'تعذّر حفظ نوع الحساب في قاعدة البيانات (42501). يرجى تشغيل ملف supabase/004_fix_grants.sql في Supabase SQL Editor.'
   );
 }
 
 export async function updateMyFullName(
-  userId: string,
+  _userId: string,
   fullName: string
 ): Promise<void> {
   const client = requireClient();
-  await ensureActiveSession();
-  const { error } = await client
+  const session = await ensureActiveSession();
+  const effectiveUserId = session.user.id;
+  const { data, error } = await client
     .from('profiles')
     .update({ full_name: fullName.trim() })
-    .eq('id', userId);
+    .eq('id', effectiveUserId)
+    .select('id')
+    .maybeSingle();
   if (error) throwCheckingDeletedAccount(error);
+  if (!data) {
+    throw new Error(
+      'لم يتم تحديث الاسم في قاعدة البيانات (تحقق من صلاحيات التعديل / RLS على جدول profiles).'
+    );
+  }
 }
 
 export async function uploadAvatarAndSaveProfile(
-  userId: string,
+  _userId: string,
   file: File
 ): Promise<string> {
   const client = requireClient();
-  await ensureActiveSession();
+  const session = await ensureActiveSession();
+  const effectiveUserId = session.user.id;
   if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
     throw new Error(`صيغة الصورة غير مدعومة: ${file.name}`);
   }
@@ -190,7 +196,7 @@ export async function uploadAvatarAndSaveProfile(
       : file.type === 'image/webp'
         ? 'webp'
         : 'jpg';
-  const path = `avatars/${userId}/avatar_${Date.now()}.${ext}`;
+  const path = `avatars/${effectiveUserId}/avatar_${Date.now()}.${ext}`;
 
   const { error: uploadError } = await client.storage
     .from('property-images')
@@ -205,11 +211,18 @@ export async function uploadAvatarAndSaveProfile(
     .getPublicUrl(path);
 
   const avatarUrl = publicData.publicUrl;
-  const { error: updateError } = await client
+  const { data, error: updateError } = await client
     .from('profiles')
     .update({ avatar_url: avatarUrl })
-    .eq('id', userId);
+    .eq('id', effectiveUserId)
+    .select('id')
+    .maybeSingle();
   if (updateError) throw updateError;
+  if (!data) {
+    throw new Error(
+      'تم رفع الصورة لكن تعذّر حفظها في ملفك الشخصي (تحقق من سياسة RLS على جدول profiles).'
+    );
+  }
 
   return avatarUrl;
 }
@@ -234,31 +247,51 @@ export async function saveMyPrivateDetails(params: {
   phone: string;
 }): Promise<void> {
   const client = requireClient();
-  await ensureActiveSession();
+  const session = await ensureActiveSession();
+  const effectiveUserId = session.user.id;
   const trimmedName = params.fullName?.trim();
 
-  let res = await client.from('user_private_details').upsert({
-    user_id: params.userId,
-    ...(trimmedName ? { full_name: trimmedName } : {}),
-    national_id: params.nationalId.trim(),
-    phone: params.phone.trim(),
-  });
+  let res = await client
+    .from('user_private_details')
+    .upsert(
+      {
+        user_id: effectiveUserId,
+        ...(trimmedName ? { full_name: trimmedName } : {}),
+        national_id: params.nationalId.trim(),
+        phone: params.phone.trim(),
+      },
+      { onConflict: 'user_id' }
+    )
+    .select('user_id')
+    .maybeSingle();
 
   if (res.error && isMissingColumnError(res.error)) {
-    res = await client.from('user_private_details').upsert({
-      user_id: params.userId,
-      national_id: params.nationalId.trim(),
-      phone: params.phone.trim(),
-    });
+    res = await client
+      .from('user_private_details')
+      .upsert(
+        {
+          user_id: effectiveUserId,
+          national_id: params.nationalId.trim(),
+          phone: params.phone.trim(),
+        },
+        { onConflict: 'user_id' }
+      )
+      .select('user_id')
+      .maybeSingle();
   }
 
   if (res.error) throwCheckingDeletedAccount(res.error);
+  if (!res.data) {
+    throw new Error(
+      'لم يتم حفظ البيانات الخاصة في قاعدة البيانات (تحقق من سياسات RLS على user_private_details).'
+    );
+  }
 
   if (trimmedName) {
     const { error: nameError } = await client
       .from('profiles')
       .update({ full_name: trimmedName })
-      .eq('id', params.userId);
+      .eq('id', effectiveUserId);
     if (nameError) {
       console.error('[profiles] sync full_name failed', nameError);
     }
@@ -279,47 +312,64 @@ export async function fetchApprovedProperties(
   filters: BuyerPropertyFilters = {}
 ): Promise<PropertyRecord[]> {
   const client = requireClient();
-  let query = client
-    .from('properties')
-    .select(
-      `
-      *,
-      owner:profiles!properties_owner_id_fkey(id, full_name, role, avatar_url),
-      broker:profiles!properties_broker_id_fkey(id, full_name, role, avatar_url),
-      property_images(*)
-      `
-    )
-    .eq('status', 'approved');
 
-  if (filters.city && filters.city.trim()) {
-    query = query.ilike('city', `%${filters.city.trim()}%`);
-  }
-  if (filters.orientation) {
-    query = query.eq('orientation', filters.orientation);
-  }
-  if (filters.propertyType) {
-    query = query.eq('property_type', filters.propertyType);
-  }
-  if (filters.paymentTerms) {
-    if (filters.paymentTerms === 'cash_or_installments') {
-      query = query.in('payment_terms', ['cash_or_installments', 'mortgage']);
-    } else {
-      query = query.eq('payment_terms', filters.paymentTerms);
+  const buildQuery = (includeVerified: boolean) => {
+    const verifiedCol = includeVerified ? ', is_verified' : '';
+    let query = client
+      .from('properties')
+      .select(
+        `
+        *,
+        owner:profiles!properties_owner_id_fkey(id, full_name, role, avatar_url${verifiedCol}),
+        broker:profiles!properties_broker_id_fkey(id, full_name, role, avatar_url${verifiedCol}),
+        property_images(*)
+        `
+      )
+      .eq('status', 'approved');
+
+    if (filters.city && filters.city.trim()) {
+      query = query.ilike('city', `%${filters.city.trim()}%`);
     }
-  }
-  if (filters.minPrice && filters.minPrice > 0) {
-    query = query.gte('price', filters.minPrice);
-  }
-  if (filters.maxPrice && filters.maxPrice > 0) {
-    query = query.lte('price', filters.maxPrice);
-  }
-  if (filters.minRooms && filters.minRooms > 0) {
-    query = query.gte('rooms', filters.minRooms);
+    if (filters.orientation) {
+      query = query.eq('orientation', filters.orientation);
+    }
+    if (filters.propertyType) {
+      query = query.eq('property_type', filters.propertyType);
+    }
+    if (filters.paymentTerms) {
+      if (filters.paymentTerms === 'cash_or_installments') {
+        query = query.in('payment_terms', ['cash_or_installments', 'mortgage']);
+      } else {
+        query = query.eq('payment_terms', filters.paymentTerms);
+      }
+    }
+    if (filters.minPrice && filters.minPrice > 0) {
+      query = query.gte('price', filters.minPrice);
+    }
+    if (filters.maxPrice && filters.maxPrice > 0) {
+      query = query.lte('price', filters.maxPrice);
+    }
+    if (filters.minRooms && filters.minRooms > 0) {
+      query = query.gte('rooms', filters.minRooms);
+    }
+
+    return query.order('created_at', { ascending: false });
+  };
+
+  let res = await buildQuery(true);
+  if (
+    res.error &&
+    (isMissingColumnError(res.error) || res.error.code === '42501')
+  ) {
+    console.warn(
+      '[buyer] fetchApprovedProperties could not read profiles.is_verified; retrying without it. Run supabase/004_fix_grants.sql:',
+      res.error
+    );
+    res = await buildQuery(false);
   }
 
-  const { data, error } = await query.order('created_at', { ascending: false });
-  if (error) throw error;
-  return ((data ?? []) as Record<string, unknown>[]).map(normalizePropertyRecord);
+  if (res.error) throw res.error;
+  return ((res.data ?? []) as Record<string, unknown>[]).map(normalizePropertyRecord);
 }
 
 export async function fetchMySubmittedProperties(
@@ -364,7 +414,8 @@ export async function submitPropertyWithImages(params: {
   locale?: Locale;
 }): Promise<string> {
   const client = requireClient();
-  await ensureActiveSession();
+  const session = await ensureActiveSession();
+  const effectiveOwnerId = session.user.id;
 
   const effectiveLocale = params.locale ?? 'ar';
   const effectiveDeedFiles =
@@ -396,7 +447,7 @@ export async function submitPropertyWithImages(params: {
   });
 
   const basePayload: Record<string, unknown> = {
-    owner_id: params.ownerId,
+    owner_id: effectiveOwnerId,
     title: params.title.trim(),
     description: composedDescription,
     property_type: params.propertyType,
@@ -532,7 +583,7 @@ export async function submitPropertyWithImages(params: {
           : file.type === 'image/webp'
             ? 'webp'
             : 'jpg';
-      const path = `${params.ownerId}/${propertyId}/${Date.now()}_${i}.${ext}`;
+      const path = `${effectiveOwnerId}/${propertyId}/${Date.now()}_${i}.${ext}`;
       await uploadAndInsertPropertyImage({
         file,
         storagePath: path,
@@ -550,7 +601,7 @@ export async function submitPropertyWithImages(params: {
           : doc.type === 'image/webp'
             ? 'webp'
             : 'jpg';
-      const path = `${params.ownerId}/${propertyId}/deeds/deed_${Date.now()}_${i}.${ext}`;
+      const path = `${effectiveOwnerId}/${propertyId}/deeds/deed_${Date.now()}_${i}.${ext}`;
       await uploadAndInsertPropertyImage({
         file: doc,
         storagePath: path,
@@ -591,6 +642,38 @@ async function hydrateUserConversations(
     )
   );
 
+  const fetchHydrationProfiles = async (): Promise<{
+    data: Array<{ id: string; full_name: string; role: 'buyer' | 'seller' | 'broker' | 'admin'; is_banned: boolean; is_verified?: boolean }> | null;
+    error: unknown;
+  }> => {
+    if (profileIds.length === 0) return { data: [], error: null };
+    const primaryRes = await client
+      .from('profiles')
+      .select('id, full_name, role, is_banned, is_verified')
+      .in('id', profileIds);
+    if (
+      primaryRes.error &&
+      (isMissingColumnError(primaryRes.error) || primaryRes.error.code === '42501')
+    ) {
+      console.warn(
+        '[chats] profiles.is_verified unavailable during hydration; retrying without it:',
+        primaryRes.error
+      );
+      const fallbackRes = await client
+        .from('profiles')
+        .select('id, full_name, role, is_banned')
+        .in('id', profileIds);
+      return {
+        data: (fallbackRes.data ?? null) as Array<{ id: string; full_name: string; role: 'buyer' | 'seller' | 'broker' | 'admin'; is_banned: boolean; is_verified?: boolean }> | null,
+        error: fallbackRes.error,
+      };
+    }
+    return {
+      data: (primaryRes.data ?? null) as Array<{ id: string; full_name: string; role: 'buyer' | 'seller' | 'broker' | 'admin'; is_banned: boolean; is_verified?: boolean }> | null,
+      error: primaryRes.error,
+    };
+  };
+
   const [propsRes, profsRes] = await Promise.all([
     propertyIds.length > 0
       ? client
@@ -598,12 +681,7 @@ async function hydrateUserConversations(
           .select('id, title, city, district, owner_id')
           .in('id', propertyIds)
       : Promise.resolve({ data: [], error: null }),
-    profileIds.length > 0
-      ? client
-          .from('profiles')
-          .select('id, full_name, role, is_banned')
-          .in('id', profileIds)
-      : Promise.resolve({ data: [], error: null }),
+    fetchHydrationProfiles(),
   ]);
 
   if (propsRes.error) {
@@ -619,7 +697,7 @@ async function hydrateUserConversations(
     )
   );
   const profMap = new Map(
-    ((profsRes.data ?? []) as Array<{ id: string; full_name: string; role: 'buyer' | 'seller' | 'broker' | 'admin'; is_banned: boolean }>).map(
+    ((profsRes.data ?? []) as Array<{ id: string; full_name: string; role: 'buyer' | 'seller' | 'broker' | 'admin'; is_banned: boolean; is_verified?: boolean }>).map(
       (p) => [p.id, p]
     )
   );
@@ -641,15 +719,19 @@ export async function fetchMyConversations(
   if (!userId) return [];
   const client = requireClient();
 
-  // Primary query matches schema/RLS: buyer_id = auth.uid() or recipient_id = auth.uid()
+  // Primary query matches live Supabase schema: buyer_id = auth.uid() or recipient_id = auth.uid()
   let res = await client
     .from('conversations')
     .select('*')
     .or(`buyer_id.eq.${userId},recipient_id.eq.${userId}`)
-    .order('created_at', { ascending: false });
+    .order('last_message_at', { ascending: false });
 
   // Fallback for schemas using counterparty_id instead of recipient_id
   if (res.error && isMissingColumnError(res.error)) {
+    console.warn(
+      '[chats] conversations.recipient_id missing, retrying with counterparty_id:',
+      res.error
+    );
     res = await client
       .from('conversations')
       .select('*')
@@ -737,17 +819,18 @@ export async function startOrGetConversation(params: {
   counterpartyType: 'broker' | 'owner';
 }): Promise<ConversationRecord> {
   const client = requireClient();
-  await ensureActiveSession();
-  if (params.buyerId === params.counterpartyId) {
+  const session = await ensureActiveSession();
+  const effectiveBuyerId = session.user.id;
+  if (effectiveBuyerId === params.counterpartyId) {
     throw new Error('لا يمكنك بدء محادثة مع نفسك.');
   }
 
-  // Try matching existing conversation using recipient_id first, then counterparty_id
+  // Primary query matches live Supabase schema (recipient_id), fallback to counterparty_id
   let existingRes = await client
     .from('conversations')
     .select('*')
     .eq('property_id', params.propertyId)
-    .eq('buyer_id', params.buyerId)
+    .eq('buyer_id', effectiveBuyerId)
     .eq('recipient_id', params.counterpartyId)
     .maybeSingle();
 
@@ -755,11 +838,15 @@ export async function startOrGetConversation(params: {
 
   if (existingRes.error && isMissingColumnError(existingRes.error)) {
     usesRecipientId = false;
+    console.warn(
+      '[chats] conversations.recipient_id missing, retrying lookup with counterparty_id:',
+      existingRes.error
+    );
     existingRes = await client
       .from('conversations')
       .select('*')
       .eq('property_id', params.propertyId)
-      .eq('buyer_id', params.buyerId)
+      .eq('buyer_id', effectiveBuyerId)
       .eq('counterparty_id', params.counterpartyId)
       .maybeSingle();
   }
@@ -778,13 +865,13 @@ export async function startOrGetConversation(params: {
   const payload: Record<string, unknown> = usesRecipientId
     ? {
         property_id: params.propertyId,
-        buyer_id: params.buyerId,
+        buyer_id: effectiveBuyerId,
         recipient_id: params.counterpartyId,
         counterparty_type: params.counterpartyType,
       }
     : {
         property_id: params.propertyId,
-        buyer_id: params.buyerId,
+        buyer_id: effectiveBuyerId,
         counterparty_id: params.counterpartyId,
         counterparty_type: params.counterpartyType,
       };
@@ -795,17 +882,16 @@ export async function startOrGetConversation(params: {
     .select('*')
     .single();
 
-  // If counterparty_type column doesn't exist in recipient_id schema, retry minimal insert
   if (createdRes.error && isMissingColumnError(createdRes.error)) {
     const minimalPayload: Record<string, unknown> = usesRecipientId
       ? {
           property_id: params.propertyId,
-          buyer_id: params.buyerId,
+          buyer_id: effectiveBuyerId,
           recipient_id: params.counterpartyId,
         }
       : {
           property_id: params.propertyId,
-          buyer_id: params.buyerId,
+          buyer_id: effectiveBuyerId,
           counterparty_id: params.counterpartyId,
         };
     createdRes = await client
@@ -925,6 +1011,12 @@ export async function sendUserChatMessage(params: {
       .maybeSingle();
 
     if (!error) {
+      if (!data) {
+        console.warn(
+          '[chats] message INSERT succeeded without returning row (check SELECT RLS policy on messages).',
+          { conversationId: params.conversationId, effectiveSenderId }
+        );
+      }
       const normalized = data
         ? normalizeMessageRow(data as Record<string, unknown>)
         : normalizeMessageRow({
@@ -1000,14 +1092,24 @@ export async function createSupportTicket(params: {
   message: string;
 }): Promise<void> {
   const client = requireClient();
-  await ensureActiveSession();
-  const { error } = await client.from('support_tickets').insert({
-    user_id: params.userId,
-    property_id: params.propertyId ?? null,
-    subject: params.subject.trim(),
-    message: params.message.trim(),
-  });
+  const session = await ensureActiveSession();
+  const effectiveUserId = session.user.id;
+  const { data, error } = await client
+    .from('support_tickets')
+    .insert({
+      user_id: effectiveUserId,
+      property_id: params.propertyId ?? null,
+      subject: params.subject.trim(),
+      message: params.message.trim(),
+    })
+    .select('id')
+    .maybeSingle();
   if (error) throwCheckingDeletedAccount(error);
+  if (!data) {
+    throw new Error(
+      'لم يتم حفظ تذكرة الدعم في قاعدة البيانات (تحقق من صلاحيات الإدخال / RLS على support_tickets).'
+    );
+  }
 }
 
 // ---------- UNREAD MESSAGES & REALTIME USER INBOX ----------

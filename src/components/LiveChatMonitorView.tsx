@@ -238,6 +238,11 @@ export function LiveChatMonitorView({
           return [...prev, newMsg];
         });
       },
+      onMessageUpdate: (updated) => {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
+        );
+      },
     });
 
     return () => {

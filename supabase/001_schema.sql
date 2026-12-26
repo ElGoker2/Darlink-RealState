@@ -14,6 +14,7 @@ create table if not exists public.profiles (
   avatar_url text,
   role text not null default 'buyer'
     check (role in ('buyer', 'seller', 'broker', 'admin')),
+  is_verified boolean not null default false,
   is_banned boolean not null default false,
   ban_reason text,
   created_at timestamptz not null default now(),
@@ -90,7 +91,7 @@ create table if not exists public.conversations (
   id uuid primary key default gen_random_uuid(),
   property_id uuid not null references public.properties (id) on delete cascade,
   buyer_id uuid not null references public.profiles (id) on delete cascade,
-  counterparty_id uuid not null references public.profiles (id) on delete cascade,
+  recipient_id uuid not null references public.profiles (id) on delete cascade,
   counterparty_type text not null check (counterparty_type in ('broker', 'owner')),
   status text not null default 'active'
     check (status in ('active', 'paused', 'closed_by_admin')),
@@ -99,7 +100,7 @@ create table if not exists public.conversations (
   has_violation boolean not null default false,
   last_message_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
-  constraint uq_conversation_participants unique (property_id, buyer_id, counterparty_id)
+  constraint uq_conversation_participants unique (property_id, buyer_id, recipient_id)
 );
 
 create index if not exists idx_conversations_status on public.conversations (status);
@@ -158,6 +159,7 @@ create index if not exists idx_support_tickets_status on public.support_tickets 
 -- Enable Realtime Replication for Admin Dashboard & Mobile Chat
 alter publication supabase_realtime add table public.notifications;
 alter publication supabase_realtime add table public.properties;
+alter publication supabase_realtime add table public.property_images;
 alter publication supabase_realtime add table public.conversations;
 alter publication supabase_realtime add table public.messages;
 alter publication supabase_realtime add table public.profiles;

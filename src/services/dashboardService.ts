@@ -10,12 +10,11 @@ import {
   normalizeMessageRow,
   normalizePropertyRecord,
 } from '../lib/normalizers';
-import { setLocalUserVerified } from '../lib/verification';
+import { clearLocalUserVerified } from '../lib/verification';
 import {
   clearAllLocalSessionArtifacts,
-  getLocalRoleOverride,
+  clearLocalRoleOverride,
   hasKnownProfileSession,
-  isSelfAssignableRole,
   markKnownProfileSession,
 } from '../lib/roleFallback';
 import type {
@@ -102,21 +101,9 @@ export class StaleAuthSessionError extends Error {
 export async function fetchOrBootstrapProfile(user: User): Promise<Profile> {
   const client = requireClient();
 
-  const applySafeRoleOverride = (fetched: Profile): Profile => {
-    if (
-      fetched.is_banned ||
-      (fetched.role !== 'buyer' && fetched.role !== 'seller')
-    ) {
-      return fetched;
-    }
-    const metaOverride = user.user_metadata?.darlink_role_override;
-    const localOverride = getLocalRoleOverride(fetched.id);
-    const effective = isSelfAssignableRole(metaOverride)
-      ? metaOverride
-      : localOverride;
-    return effective && effective !== fetched.role
-      ? { ...fetched, role: effective }
-      : fetched;
+  const trustDbProfile = (fetched: Profile): Profile => {
+    clearLocalRoleOverride(fetched.id);
+    return fetched;
   };
 
   const fetchProfileRow = async () =>
@@ -131,7 +118,7 @@ export async function fetchOrBootstrapProfile(user: User): Promise<Profile> {
   } else if (initialRes.data) {
     const loaded = initialRes.data as Profile;
     markKnownProfileSession(loaded.id);
-    return applySafeRoleOverride(loaded);
+    return trustDbProfile(loaded);
   }
 
   // Verify against Supabase Auth server immediately if profile row is missing:
@@ -169,7 +156,7 @@ export async function fetchOrBootstrapProfile(user: User): Promise<Profile> {
     } else if (data) {
       const loaded = data as Profile;
       markKnownProfileSession(loaded.id);
-      return applySafeRoleOverride(loaded);
+      return trustDbProfile(loaded);
     }
   }
 
@@ -231,7 +218,7 @@ export async function fetchOrBootstrapProfile(user: User): Promise<Profile> {
 
   const created = upserted as Profile;
   markKnownProfileSession(created.id);
-  return applySafeRoleOverride(created);
+  return trustDbProfile(created);
 }
 
 /**
@@ -376,25 +363,41 @@ export async function fetchProperties(
   status?: PropertyStatus | 'all'
 ): Promise<PropertyRecord[]> {
   const client = requireClient();
-  let query = client
-    .from('properties')
-    .select(
-      `
-      *,
-      owner:profiles!properties_owner_id_fkey(id, full_name, role, avatar_url, is_banned),
-      broker:profiles!properties_broker_id_fkey(id, full_name, role, avatar_url),
-      property_images(*)
-      `
-    )
-    .order('created_at', { ascending: false });
 
-  if (status && status !== 'all') {
-    query = query.eq('status', status);
+  const runQuery = (includeVerified: boolean) => {
+    const verifiedCol = includeVerified ? ', is_verified' : '';
+    let query = client
+      .from('properties')
+      .select(
+        `
+        *,
+        owner:profiles!properties_owner_id_fkey(id, full_name, role, avatar_url, is_banned${verifiedCol}),
+        broker:profiles!properties_broker_id_fkey(id, full_name, role, avatar_url${verifiedCol}),
+        property_images(*)
+        `
+      )
+      .order('created_at', { ascending: false });
+
+    if (status && status !== 'all') {
+      query = query.eq('status', status);
+    }
+    return query;
+  };
+
+  let res = await runQuery(true);
+  if (
+    res.error &&
+    (isMissingColumnError(res.error) || res.error.code === '42501')
+  ) {
+    console.warn(
+      '[admin] fetchProperties could not read profiles.is_verified; retrying without it. Run supabase/004_fix_grants.sql:',
+      res.error
+    );
+    res = await runQuery(false);
   }
 
-  const { data, error } = await query;
-  if (error) throw error;
-  return ((data ?? []) as Record<string, unknown>[]).map(normalizePropertyRecord);
+  if (res.error) throw res.error;
+  return ((res.data ?? []) as Record<string, unknown>[]).map(normalizePropertyRecord);
 }
 
 export async function fetchOwnerPrivateDetails(
@@ -637,26 +640,34 @@ export async function setUserBanStatus(params: {
 export async function setUserVerifiedStatus(
   userId: string,
   isVerified: boolean
-): Promise<{ persistedToDb: boolean }> {
+): Promise<{ persistedToDb: true; isVerified: boolean }> {
   const client = requireClient();
   await ensureActiveSession();
 
-  const { error } = await client
+  const { data, error } = await client
     .from('profiles')
     .update({ is_verified: isVerified })
-    .eq('id', userId);
+    .eq('id', userId)
+    .select('id, is_verified')
+    .maybeSingle();
 
-  if (!error) {
-    setLocalUserVerified(userId, isVerified);
-    return { persistedToDb: true };
+  if (error) {
+    if (isMissingColumnError(error)) {
+      throw new Error(
+        'عمود is_verified غير موجود في جدول profiles. يرجى تشغيل ملف supabase/004_fix_grants.sql في Supabase SQL Editor لحفظ التوثيق لجميع الأجهزة.'
+      );
+    }
+    throw error;
   }
 
-  if (isMissingColumnError(error)) {
-    setLocalUserVerified(userId, isVerified);
-    return { persistedToDb: false };
+  if (!data) {
+    throw new Error(
+      'لم يتم تحديث حالة التوثيق في قاعدة البيانات (تحقق من صلاحيات الأدمن / سياسة RLS على جدول profiles).'
+    );
   }
 
-  throw error;
+  clearLocalUserVerified(userId);
+  return { persistedToDb: true, isVerified: Boolean(data.is_verified) };
 }
 
 // ---------- MONITORED CONVERSATIONS & MESSAGES ----------
@@ -727,6 +738,38 @@ async function hydrateConversations(
     )
   );
 
+  const fetchHydrationProfiles = async (): Promise<{
+    data: Array<{ id: string; full_name: string; role: UserRole; is_banned: boolean; is_verified?: boolean }> | null;
+    error: unknown;
+  }> => {
+    if (profileIds.length === 0) return { data: [], error: null };
+    const primaryRes = await client
+      .from('profiles')
+      .select('id, full_name, role, is_banned, is_verified')
+      .in('id', profileIds);
+    if (
+      primaryRes.error &&
+      (isMissingColumnError(primaryRes.error) || primaryRes.error.code === '42501')
+    ) {
+      console.warn(
+        '[admin-chat] profiles.is_verified unavailable during hydration; retrying without it:',
+        primaryRes.error
+      );
+      const fallbackRes = await client
+        .from('profiles')
+        .select('id, full_name, role, is_banned')
+        .in('id', profileIds);
+      return {
+        data: (fallbackRes.data ?? null) as Array<{ id: string; full_name: string; role: UserRole; is_banned: boolean; is_verified?: boolean }> | null,
+        error: fallbackRes.error,
+      };
+    }
+    return {
+      data: (primaryRes.data ?? null) as Array<{ id: string; full_name: string; role: UserRole; is_banned: boolean; is_verified?: boolean }> | null,
+      error: primaryRes.error,
+    };
+  };
+
   const [propsRes, profsRes] = await Promise.all([
     propertyIds.length > 0
       ? client
@@ -734,13 +777,15 @@ async function hydrateConversations(
           .select('id, title, city, district, owner_id')
           .in('id', propertyIds)
       : Promise.resolve({ data: [], error: null }),
-    profileIds.length > 0
-      ? client
-          .from('profiles')
-          .select('id, full_name, role, is_banned')
-          .in('id', profileIds)
-      : Promise.resolve({ data: [], error: null }),
+    fetchHydrationProfiles(),
   ]);
+
+  if (propsRes.error) {
+    console.warn('[admin-chat] properties hydration warning:', propsRes.error);
+  }
+  if (profsRes.error) {
+    console.warn('[admin-chat] profiles hydration warning:', profsRes.error);
+  }
 
   const propMap = new Map(
     ((propsRes.data ?? []) as Array<{ id: string; title: string; city: string; district: string; owner_id?: string }>).map(
@@ -748,7 +793,7 @@ async function hydrateConversations(
     )
   );
   const profMap = new Map(
-    ((profsRes.data ?? []) as Array<{ id: string; full_name: string; role: UserRole; is_banned: boolean }>).map(
+    ((profsRes.data ?? []) as Array<{ id: string; full_name: string; role: UserRole; is_banned: boolean; is_verified?: boolean }>).map(
       (p) => [p.id, p]
     )
   );
@@ -979,6 +1024,10 @@ export async function sendAdminMessage(params: {
       if (data) {
         return normalizeMessageRow(data as Record<string, unknown>);
       }
+      console.warn(
+        '[admin-chat] message INSERT succeeded without returning row (check SELECT RLS policy on messages).',
+        { conversationId: params.conversationId, effectiveAdminId }
+      );
       return normalizeMessageRow({
         id: `local-${Date.now()}`,
         conversation_id: params.conversationId,
