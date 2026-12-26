@@ -813,11 +813,9 @@ async function hydrateConversations(
   return rows.map((row) => {
     const normalized = normalizeConversationRow(row);
     const flaggedInfo = flaggedByConv.get(normalized.id);
-    const hasViolation =
-      normalized.has_violation || Boolean(flaggedInfo && flaggedInfo.count > 0);
     return {
       ...normalized,
-      has_violation: hasViolation,
+      has_violation: normalized.has_violation,
       violation_count: flaggedInfo?.count ?? (normalized.has_violation ? 1 : 0),
       violation_senders: flaggedInfo?.senders ?? [],
       property: propMap.get(normalized.property_id),
@@ -882,6 +880,28 @@ export async function fetchMessages(conversationId: string): Promise<ChatMessage
   }));
 }
 
+export async function resolveConversationViolation(
+  conversationId: string
+): Promise<void> {
+  if (!conversationId) return;
+  const client = requireClient();
+  await ensureActiveSession();
+
+  const { error } = await client
+    .from('conversations')
+    .update({ has_violation: false })
+    .eq('id', conversationId);
+
+  if (error) {
+    if (isMissingColumnError(error)) return;
+    console.error('[admin-chat] resolveConversationViolation failed:', {
+      conversationId,
+      error,
+    });
+    throw error;
+  }
+}
+
 export async function updateConversationStatus(
   conversationId: string,
   status: ConversationStatus
@@ -889,12 +909,26 @@ export async function updateConversationStatus(
   const client = requireClient();
   await ensureActiveSession();
 
-  const { data, error } = await client
+  const payload: Record<string, unknown> =
+    status === 'closed_by_admin'
+      ? { status, has_violation: false }
+      : { status };
+
+  let { data, error } = await client
     .from('conversations')
-    .update({ status })
+    .update(payload)
     .eq('id', conversationId)
     .select('*')
     .maybeSingle();
+
+  if (error && status === 'closed_by_admin' && isMissingColumnError(error)) {
+    ({ data, error } = await client
+      .from('conversations')
+      .update({ status })
+      .eq('id', conversationId)
+      .select('*')
+      .maybeSingle());
+  }
 
   if (error) {
     console.error('[admin-chat] updateConversationStatus failed:', {

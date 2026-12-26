@@ -46,6 +46,7 @@ import {
   markAllNotificationsRead,
   markEntityNotificationsRead,
   markNotificationRead,
+  resolveConversationViolation,
   reviewProperty,
   setUserBanStatus,
   setUserVerifiedStatus,
@@ -900,6 +901,48 @@ function ArkanAppShell() {
     }
   }, []);
 
+  const unreadViolationConversationIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const n of notifications) {
+      if (!n.is_read && n.type === 'chat_violation') {
+        const refId = n.reference_id ?? n.entity_id;
+        if (refId) ids.add(refId);
+      }
+    }
+    return Array.from(ids);
+  }, [notifications]);
+
+  const handleResolveConversationViolation = useCallback(async (convId: string) => {
+    if (!convId) return;
+    // Update badge counts immediately in UI state
+    setConversations((prev) =>
+      prev.map((c) => (c.id === convId ? { ...c, has_violation: false } : c))
+    );
+    setNotifications((prev) =>
+      prev.map((n) =>
+        n.entity_type === 'conversation' &&
+        (n.reference_id ?? n.entity_id) === convId
+          ? { ...n, is_read: true }
+          : n
+      )
+    );
+
+    try {
+      await Promise.all([
+        markEntityNotificationsRead('conversation', convId),
+        resolveConversationViolation(convId),
+      ]);
+    } catch (err) {
+      console.error('[admin] handleResolveConversationViolation failed:', err);
+      const [rows, notifs] = await Promise.all([
+        fetchConversations().catch(() => null),
+        fetchNotifications().catch(() => null),
+      ]);
+      if (rows) setConversations(rows);
+      if (notifs) setNotifications(notifs);
+    }
+  }, []);
+
   const unreadCount = notifications.filter((n) => !n.is_read).length;
   const pendingPropsCount = enrichedProperties.filter(
     (p) => p.status === 'pending_review'
@@ -1290,6 +1333,7 @@ function ArkanAppShell() {
                   isAdmin={isAdmin}
                   adminId={profile?.id ?? null}
                   focusedConversationId={focusedConversationId}
+                  unreadViolationConversationIds={unreadViolationConversationIds}
                   onClearFocus={() => setFocusedConversationId(null)}
                   onConversationsUpdated={async () => {
                     const [rows, notifs] = await Promise.all([
@@ -1299,17 +1343,9 @@ function ArkanAppShell() {
                     setConversations(rows);
                     if (notifs) setNotifications(notifs);
                   }}
-                  onMarkConversationNotificationsRead={async (convId) => {
-                    await markEntityNotificationsRead('conversation', convId);
-                    setNotifications((prev) =>
-                      prev.map((n) =>
-                        n.entity_type === 'conversation' &&
-                        (n.reference_id ?? n.entity_id) === convId
-                          ? { ...n, is_read: true }
-                          : n
-                      )
-                    );
-                  }}
+                  onMarkConversationNotificationsRead={
+                    handleResolveConversationViolation
+                  }
                   onUpdateSupportTicket={handleUpdateSupportTicket}
                   onError={showError}
                   onSuccess={showSuccess}

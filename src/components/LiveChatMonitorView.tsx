@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Building2,
+  CheckCircle2,
   Home,
   LifeBuoy,
   Lock,
@@ -90,6 +91,7 @@ interface LiveChatMonitorViewProps {
   isAdmin: boolean;
   adminId: string | null;
   focusedConversationId?: string | null;
+  unreadViolationConversationIds?: string[];
   onClearFocus?: () => void;
   onMarkConversationNotificationsRead?: (conversationId: string) => Promise<void>;
   onConversationsUpdated: () => Promise<void>;
@@ -110,6 +112,7 @@ export function LiveChatMonitorView({
   isAdmin,
   adminId,
   focusedConversationId,
+  unreadViolationConversationIds = [],
   onClearFocus,
   onMarkConversationNotificationsRead,
   onConversationsUpdated,
@@ -132,7 +135,12 @@ export function LiveChatMonitorView({
   const [sending, setSending] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [togglingJoin, setTogglingJoin] = useState(false);
+  const [clearingViolation, setClearingViolation] = useState(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const unreadViolationSet = useMemo(
+    () => new Set(unreadViolationConversationIds),
+    [unreadViolationConversationIds]
+  );
 
   // Support tickets state
   const [ticketDrafts, setTicketDrafts] = useState<
@@ -194,11 +202,22 @@ export function LiveChatMonitorView({
 
   const selected = useMemo(
     () =>
-      filteredConversations.find((c) => c.id === selectedId) ??
+      (selectedId ? conversations.find((c) => c.id === selectedId) : null) ??
       filteredConversations[0] ??
       null,
-    [filteredConversations, selectedId]
+    [conversations, filteredConversations, selectedId]
   );
+
+  const handleSelectConversation = (convId: string) => {
+    setSelectedId(convId);
+    const target = conversations.find((c) => c.id === convId);
+    if (
+      target &&
+      (target.has_violation || unreadViolationSet.has(target.id))
+    ) {
+      void onMarkConversationNotificationsRead?.(convId);
+    }
+  };
 
   useEffect(() => {
     if (!focusedConversationId) return;
@@ -206,8 +225,9 @@ export function LiveChatMonitorView({
     setThreadScope('all');
     setFilter('all');
     setSelectedId(focusedConversationId);
+    void onMarkConversationNotificationsRead?.(focusedConversationId);
     onClearFocus?.();
-  }, [focusedConversationId, onClearFocus]);
+  }, [focusedConversationId, onClearFocus, onMarkConversationNotificationsRead]);
 
   useEffect(() => {
     if (!selected?.id || !isConfigured || !isAdmin || viewTab !== 'chats') {
@@ -219,7 +239,18 @@ export function LiveChatMonitorView({
     setLoadingMessages(true);
     fetchMessages(selected.id)
       .then((rows) => {
-        if (active) setMessages(rows);
+        if (!active) return;
+        setMessages(rows);
+        const isExplicitlySelected = selectedId === selected.id;
+        if (
+          (isExplicitlySelected || filter !== 'violations') &&
+          (selected.has_violation || unreadViolationSet.has(selected.id))
+        ) {
+          if (!isExplicitlySelected) {
+            setSelectedId(selected.id);
+          }
+          void onMarkConversationNotificationsRead?.(selected.id);
+        }
       })
       .catch((err) => {
         if (active) {
@@ -257,12 +288,27 @@ export function LiveChatMonitorView({
     el.scrollTop = el.scrollHeight;
   }, [selected?.id, messages.length, loadingMessages]);
 
+  const handleClearViolation = async () => {
+    if (!selected || !isAdmin || clearingViolation) return;
+    setClearingViolation(true);
+    try {
+      await onMarkConversationNotificationsRead?.(selected.id);
+      onSuccess(t.chats.violationReviewedSuccess);
+    } finally {
+      setClearingViolation(false);
+    }
+  };
+
   const handleStatusChange = async (status: ConversationStatus) => {
     if (!selected || !isAdmin || updatingStatus) return;
     setUpdatingStatus(true);
     try {
       await updateConversationStatus(selected.id, status);
-      if (status === 'closed_by_admin') {
+      if (
+        status === 'closed_by_admin' ||
+        selected.has_violation ||
+        unreadViolationSet.has(selected.id)
+      ) {
         await onMarkConversationNotificationsRead?.(selected.id);
       }
       await onConversationsUpdated();
@@ -285,6 +331,9 @@ export function LiveChatMonitorView({
         adminId,
         joined: nextJoined,
       });
+      if (selected.has_violation || unreadViolationSet.has(selected.id)) {
+        await onMarkConversationNotificationsRead?.(selected.id);
+      }
       await onConversationsUpdated();
       onSuccess(nextJoined ? t.chats.adminJoinedBadge : t.chats.leaveAdmin);
     } catch (err) {
@@ -310,6 +359,9 @@ export function LiveChatMonitorView({
         return [...prev, inserted];
       });
       setComposer('');
+      if (selected.has_violation || unreadViolationSet.has(selected.id)) {
+        await onMarkConversationNotificationsRead?.(selected.id);
+      }
     } catch (err) {
       console.error('[admin-chat] failed to send message:', err);
       onError(formatAppError(err, 'Failed to send admin message'));
@@ -677,7 +729,7 @@ export function LiveChatMonitorView({
                         <li key={conv.id}>
                           <button
                             type="button"
-                            onClick={() => setSelectedId(conv.id)}
+                            onClick={() => handleSelectConversation(conv.id)}
                             className={`block w-full px-4 py-4 text-start transition-all ${
                               isSelected
                                 ? 'bg-[#EBF2FA]/22 shadow-[inset_3px_0_0_0_#FFFFFF]'
@@ -889,24 +941,38 @@ export function LiveChatMonitorView({
 
                       {(selected.has_violation ||
                         messages.some((m) => m.is_flagged || m.is_blocked)) && (
-                        <div className="flex shrink-0 items-start gap-2.5 border-b border-red-300/35 bg-red-500/22 px-5 py-3 text-xs text-red-50">
-                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-200" />
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="font-semibold">
-                              {t.chats.violationAlertBanner}{' '}
-                              {selected.violation_senders &&
-                              selected.violation_senders.length > 0
-                                ? selected.violation_senders
-                                    .map((s) => s.name)
-                                    .join('، ')
-                                : isolatedParticipantName}
-                            </p>
-                            {selected.violation_senders?.[0]?.reason && (
-                              <p className="text-[11px] text-red-100/90">
-                                {selected.violation_senders[0].reason}
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-red-300/35 bg-red-500/22 px-5 py-3 text-xs text-red-50">
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-200" />
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="font-semibold">
+                                {t.chats.violationAlertBanner}{' '}
+                                {selected.violation_senders &&
+                                selected.violation_senders.length > 0
+                                  ? selected.violation_senders
+                                      .map((s) => s.name)
+                                      .join('، ')
+                                  : isolatedParticipantName}
                               </p>
-                            )}
+                              {selected.violation_senders?.[0]?.reason && (
+                                <p className="text-[11px] text-red-100/90">
+                                  {selected.violation_senders[0].reason}
+                                </p>
+                              )}
+                            </div>
                           </div>
+                          {(selected.has_violation ||
+                            unreadViolationSet.has(selected.id)) && (
+                            <button
+                              type="button"
+                              disabled={!isAdmin || clearingViolation}
+                              onClick={() => void handleClearViolation()}
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-300/45 bg-emerald-500/25 px-2.5 py-1 text-[11px] font-semibold text-emerald-50 transition-colors hover:bg-emerald-500/38 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>{t.chats.markViolationReviewed}</span>
+                            </button>
+                          )}
                         </div>
                       )}
 
